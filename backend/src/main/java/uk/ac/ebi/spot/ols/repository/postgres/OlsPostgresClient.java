@@ -290,7 +290,7 @@ public class OlsPostgresClient {
                 .and(field("m", "type", String.class).in("OntologyClass", "OntologyIndividual"));
         Table<?> reach = JooqSupport.treeReachability(seed, false);
         Table<?> ancestors = DSL.table("""
-                (SELECT DISTINCT ON (e.iri) e.iri, e.type, e._json
+                (SELECT DISTINCT ON (e.iri) e.iri, e.id
                  FROM ols_entities e
                  WHERE e.ontology_id = {0} AND e.iri <> {1}
                    AND e.type IN ('OntologyClass', 'OntologyIndividual')
@@ -299,11 +299,11 @@ public class OlsPostgresClient {
                 """, DSL.val(ontologyId), DSL.val(iri), reach).as("ancestor");
         try (Connection conn = postgresClient.getConnection()) {
             DSLContext dsl = postgresClient.dsl(conn);
-            long count = Optional.ofNullable(dsl.selectCount().from(ancestors).fetchOne(0, Long.class)).orElse(0L);
-            Field<byte[]> json = field("ancestor", "_json", byte[].class);
-            var records = dsl.select(json).from(ancestors).orderBy(field("ancestor", "iri", String.class))
-                    .offset(pageable.getOffset()).limit(pageable.getPageSize()).fetch();
-            return new PageImpl<>(readJsonElements(records, json), pageable, count);
+            var matching = dsl.select(field("ancestor", "id", String.class), field("ancestor", "iri", String.class))
+                    .from(ancestors);
+            var rows = JooqSupport.fetchEntityPage(dsl, matching, List.of(field("p", "iri", String.class).asc()),
+                    pageable.getOffset(), pageable.getPageSize());
+            return new PageImpl<>(readJsonElements(rows, ENTITY_JSON), pageable, rows.get(0).get(0, Long.class));
         } catch (SQLException e) {
             throw new RuntimeException("getTreeAncestors failed", e);
         }
