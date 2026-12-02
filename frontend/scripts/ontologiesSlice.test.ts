@@ -7,6 +7,7 @@ import { createAppStore, store as appStore } from '../src/app/store';
 import Individual from '../src/model/Individual';
 import overlapIndividuals from './fixtures/individual-overlap.json';
 import { thingFromJsonProperties } from '../src/app/util';
+import type { TreeNode } from '../src/pages/ontologies/ontologiesSlice';
 
 // Initialize the same two ownership scopes used by the mounted component.
 const setTreeScope = (scopeKey: string, preferredRoots = false) => {
@@ -578,24 +579,45 @@ for (const imports of [true, false]) {
   });
 }
 
-test('root browsing reads additional pages when the server caps the compact page size', async () => {
+test('root browsing displays the first capped page before the other pages and keeps loaded children', { timeout: 3000 }, async () => {
   const s = setup();
   const pages: number[] = [];
+  let releasePage!: () => void;
+  let announceSecondPage!: () => void;
+  const deferredPage = new Promise<void>(resolve => { releasePage = resolve; });
+  const secondPageStarted = new Promise<void>(resolve => { announceSecondPage = resolve; });
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async (input: string) => {
     const url = new URL(input);
     const page = Number(url.searchParams.get('page') || 0);
     pages.push(page);
+    if (page === 1) {
+      announceSecondPage();
+      await deferredPage;
+    }
     const iri = 'root-' + page;
     return { ok: true, json: async () => ({
       elements: [{ iri, label: [iri], type: ['class'] }], totalElements: 3, totalPages: 3,
     }) };
   }) as any;
   try {
-    await s.dispatch(getRootEntities(args())).unwrap();
+    const loading = s.dispatch(getRootEntities(args()));
+    await secondPageStarted;
+    assert.equal(s.getState().ontologies.rootStatus, 'loading');
+    assert.deepEqual(s.getState().ontologies.rootNodes.map(node => node.iri), ['root-0']);
+    const branch = { ...args(), absoluteIdentity: 'root-0', entityIri: 'root-0' };
+    const child = { absoluteIdentity: 'root-0;child', iri: 'child' } as TreeNode;
+    s.dispatch(getNodeChildren.pending('branch', branch));
+    s.dispatch(getNodeChildren.fulfilled({ ...branch, totalElements: 1, children: [child] }, 'branch', branch));
+    releasePage();
+    await loading.unwrap();
     assert.deepEqual(pages, [0, 1, 2]);
     assert.deepEqual(s.getState().ontologies.rootNodes.map(node => node.iri), ['root-0', 'root-1', 'root-2']);
-  } finally { globalThis.fetch = originalFetch; }
+    assert.deepEqual(s.getState().ontologies.nodeChildren['root-0'], [child]);
+  } finally {
+    releasePage();
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test('exactly 1,000 children remain inline when the server caps the page size', async () => {

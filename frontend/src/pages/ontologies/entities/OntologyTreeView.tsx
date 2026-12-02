@@ -1,4 +1,4 @@
-import { hotkeysCoreFeature, syncDataLoaderFeature, type ItemInstance } from "@headless-tree/core";
+import { hotkeysCoreFeature, syncDataLoaderFeature, type ItemInstance, type TreeInstance } from "@headless-tree/core";
 import { useTree } from "@headless-tree/react";
 import { useMemo, type ReactNode } from "react";
 import type { TreeNode } from "../ontologiesSlice";
@@ -7,6 +7,9 @@ const ROOT = "ols-tree-root";
 const features = [syncDataLoaderFeature, hotkeysCoreFeature];
 
 type NodeItem = ItemInstance<TreeNode | undefined>;
+
+const isTreeItemFocused = (tree: TreeInstance<TreeNode | undefined>) =>
+  tree.getFocusedItem()?.getElement() === document.activeElement;
 
 interface OntologyTreeViewProps {
   roots: TreeNode[];
@@ -60,10 +63,17 @@ export default function OntologyTreeView({
       if (node) activate(node);
     },
     hotkeys: {
+      // Direct Children tables are inside tree items and keep their native controls.
+      focusNextItem: { hotkey: "ArrowDown", isEnabled: isTreeItemFocused },
+      focusPreviousItem: { hotkey: "ArrowUp", isEnabled: isTreeItemFocused },
+      expandOrDown: { hotkey: "ArrowRight", isEnabled: isTreeItemFocused },
+      collapseOrUp: { hotkey: "ArrowLeft", isEnabled: isTreeItemFocused },
+      focusFirstItem: { hotkey: "Home", isEnabled: isTreeItemFocused },
+      focusLastItem: { hotkey: "End", isEnabled: isTreeItemFocused },
       customOpenTerm: {
         hotkey: "Enter",
         preventDefault: true,
-        isEnabled: (instance) => instance.getFocusedItem()?.getElement() === document.activeElement,
+        isEnabled: isTreeItemFocused,
         handler: (_, instance) => instance.getFocusedItem()?.primaryAction(),
       },
     },
@@ -139,7 +149,6 @@ export default function OntologyTreeView({
           <div
             className="ols-tree-details"
             onClick={event => event.stopPropagation()}
-            onKeyDown={event => event.stopPropagation()}
           >
             {details}
           </div>

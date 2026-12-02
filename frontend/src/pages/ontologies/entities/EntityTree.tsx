@@ -147,17 +147,18 @@ export default function EntityTree({
   }, [dispatch, requestKey, rootAttempt]);
 
   const rootsReady = rootStatus === "succeeded";
-  const hasRoots = rootsReady && rootNodes.length > 0;
+  const hasRoots = rootNodes.length > 0;
+  const canLoadSubsets = rootsReady || hasRoots;
 
   useEffect(() => {
-    if (!rootsReady || specifiedRootIri || tree.subsetsResultKey === subsetsResultKey) return;
+    if (!canLoadSubsets || specifiedRootIri || tree.subsetsResultKey === subsetsResultKey) return;
     const promise = dispatch(getSubsets({
       ontologyId: ontology.getOntologyId(), entityType, lang,
       showObsoleteEnabled, showImportedEnabled, apiUrl, treeScopeKey: scopeKey, requestKey,
       resultKey: subsetsResultKey,
     }));
     return () => promise.abort();
-  }, [dispatch, requestKey, rootsReady, subsetAttempt]);
+  }, [dispatch, requestKey, canLoadSubsets, subsetAttempt]);
 
   useEffect(() => {
     if (!hasRoots || !needsFilteredCounts || !showNodeCounts ||
@@ -172,11 +173,26 @@ export default function EntityTree({
 
   useEffect(() => {
     if (!ownsContent) return;
-    const expanded = showSiblingsEnabled
-      ? [...manuallyExpandedNodes, ...automaticallyExpandedNodes]
-      : manuallyExpandedNodes;
+    const expanded = new Set(showSiblingsEnabled ? expandedItems : manuallyExpandedNodes);
+    const openPaths = new Set(expandedItems);
+    // Keep the descendant expansion state for reopening, but stop fetching hidden paths.
+    for (const path of expanded) {
+      let parent = path;
+      while (parent.includes(";")) {
+        parent = parent.slice(0, parent.lastIndexOf(";"));
+        if (!openPaths.has(parent)) {
+          expanded.delete(path);
+          break;
+        }
+      }
+    }
     const loaded = new Set(nodesWithChildrenLoaded);
     const pending = childRequests.current;
+    for (const [path, request] of pending) {
+      if (expanded.has(path)) continue;
+      pending.delete(path);
+      request.abort();
+    }
     for (const absoluteIdentity of expanded) {
       if (loaded.has(absoluteIdentity) || pending.has(absoluteIdentity)) continue;
       const request = dispatch(getNodeChildren({
@@ -190,7 +206,7 @@ export default function EntityTree({
         if (pending.get(absoluteIdentity) === request) pending.delete(absoluteIdentity);
       });
     }
-  }, [dispatch, requestKey, ownsContent, manuallyExpandedNodes, automaticallyExpandedNodes, childrenAttempt]);
+  }, [dispatch, requestKey, ownsContent, manuallyExpandedNodes, expandedItems, showSiblingsEnabled, childrenAttempt]);
 
   let toggleShowImported = useCallback(() => {
     if (showImportedEnabled) dispatch(hideImported());
@@ -302,9 +318,9 @@ export default function EntityTree({
         {rootNodes ? (
           <div className="lg:col-span-2 relative">
             {rootStatus === "failed" && (
-              <div role="alert">Unable to load the tree. <button type="button" className="link-default" onClick={() => retryRoot(n => n + 1)}>Retry tree</button></div>
+              <div role="alert">{hasRoots ? "Unable to load all tree roots." : "Unable to load the tree."} <button type="button" className="link-default" onClick={() => retryRoot(n => n + 1)}>Retry tree</button></div>
             )}
-            {rootStatus === "loading" && <p role="status">Loading tree…</p>}
+            {rootStatus === "loading" && <p role="status">{hasRoots ? "Loading more tree roots…" : "Loading tree…"}</p>}
             {rootStatus === "succeeded" && rootNodes.length === 0 && <p role="status">No terms match the current tree settings.</p>}
             {showNodeCounts && needsFilteredCounts && filteredMemberCountsStatus === "failed" && (
               <div role="alert">Unable to load descendant counts. <button type="button" className="link-default" onClick={() => retryCounts(n => n + 1)}>Retry counts</button></div>

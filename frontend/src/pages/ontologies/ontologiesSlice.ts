@@ -248,6 +248,43 @@ function treeContextParams(subsetTree?: string[]): Record<string, string> {
 // 1000 cohorts 38 MB. Listings that show descriptions keep the full view.
 const TREE_NODE_VIEW = { view: "tree" };
 const TREE_PAGE_SIZE = 1000;
+const ROOT_ENTITIES_REQUEST = "ontologies_roots";
+
+type RootEntities = {
+  entityType: string;
+  rootTerms: Entity[] | null;
+  classesWithIndividuals: Entity[] | null;
+  orphanedIndividuals: Entity[] | null;
+};
+
+const receiveFirstTreeRoots = createAction<{
+  roots: RootEntities;
+  treeScopeKey: string;
+  requestKey: string;
+  requestId: string;
+  preferredRoots: boolean;
+  ontology: Ontology;
+  specifiedRootIri: string;
+}>("ontologies_roots_first_page");
+
+function setLoadedRoots(state: Draft<OntologiesState>, roots: RootEntities,
+    { preferredRoots, ontology, specifiedRootIri }: Pick<ReturnType<typeof receiveFirstTreeRoots>["payload"],
+      "preferredRoots" | "ontology" | "specifiedRootIri">) {
+  const { rootTerms, classesWithIndividuals, orphanedIndividuals } = roots;
+  const { rootNodes, nodeChildren, automaticallyExpandedNodes } = createTreeFromEntities(
+    [...(rootTerms || []), ...(classesWithIndividuals || []), ...(orphanedIndividuals || [])],
+    preferredRoots, ontology, specifiedRootIri
+  );
+
+  // A user may expand or close branches before the remaining roots arrive.
+  const newExpandedPaths = [...automaticallyExpandedNodes].filter(path => !state.nodeChildren[path]?.length);
+  for (const path of state.nodesWithChildrenLoaded) {
+    nodeChildren[path] = state.nodeChildren[path];
+  }
+  state.rootNodes = rootNodes;
+  state.nodeChildren = nodeChildren;
+  state.automaticallyExpandedNodes = Array.from(new Set([...state.automaticallyExpandedNodes, ...newExpandedPaths]));
+}
 
 // A deployment may cap the requested page size. Start with the returned page
 // metadata, then read the remaining pages in bounded batches and in server order.
@@ -274,9 +311,12 @@ async function readTreePages(
 function treePageLoader(
   path: string, params: Record<string, string>, apiUrl: string | undefined, signal: AbortSignal
 ) {
-  return (page: number) => getPaginated<any>(
-    path, { ...params, ...(page ? { page: String(page) } : {}) }, apiUrl, { signal }
-  );
+  return (page: number) => {
+    signal.throwIfAborted();
+    return getPaginated<any>(
+      path, { ...params, ...(page ? { page: String(page) } : {}) }, apiUrl, { signal }
+    );
+  };
 }
 
 function treeChildrenRoute(ontologyId: string, entityType: string, entityIri: string) {
@@ -573,19 +613,12 @@ export const getAncestors = createAsyncThunk(
   treeThunkOptions
 );
 export const getRootEntities = createAsyncThunk(
-  "ontologies_roots",
-  async ({
-    ontologyId,
-    entityType,
-    preferredRoots,
-    lang,
-    showObsoleteEnabled,
-    showImportedEnabled,
-    subsetTree,
-    apiUrl,
-  }: any, { signal }) => {
-    async function loadRoots(type: string, rootFilter: Record<string, string>) {
-      const loadPage = treePageLoader(`api/v2/ontologies/${ontologyId}/${type}`, {
+  ROOT_ENTITIES_REQUEST,
+  async (args: any, { dispatch, requestId, signal }) => {
+    const { ontologyId, entityType, preferredRoots, lang, showObsoleteEnabled,
+      showImportedEnabled, subsetTree, apiUrl, treeScopeKey, requestKey, ontology, specifiedRootIri } = args;
+    const rootLoader = (type: string, rootFilter: Record<string, string>) =>
+      treePageLoader(`api/v2/ontologies/${ontologyId}/${type}`, {
         ...rootFilter,
         size: String(TREE_PAGE_SIZE),
         lang,
@@ -594,21 +627,31 @@ export const getRootEntities = createAsyncThunk(
         ...TREE_NODE_VIEW,
         ...(showImportedEnabled === false ? { isDefiningOntology: "true" } : {}),
       }, apiUrl, signal);
-      return (await readTreePages(await loadPage(0), loadPage, TREE_PAGE_SIZE))
-        .map((obj) => thingFromJsonProperties(obj) as Entity);
-    }
-    if (entityType === "individuals") {
-      const [classesWithIndividuals, orphanedIndividuals] = await Promise.all([
-        loadRoots("classes", { hasIndividuals: "true" }),
-        loadRoots("individuals", { hasDirectParents: "false" }),
-      ]);
-      return { entityType, rootTerms: null, classesWithIndividuals, orphanedIndividuals };
-    }
+
     const rootFilter: Record<string, string> = entityType === "classes" && preferredRoots
       ? { isPreferredRoot: "true" }
       : { hasDirectParents: "false" };
-    const rootTerms = await loadRoots(entityType, rootFilter);
-    return { entityType, rootTerms, classesWithIndividuals: null, orphanedIndividuals: null };
+    const individuals = entityType === "individuals";
+    const loaders = individuals
+      ? [rootLoader("classes", { hasIndividuals: "true" }), rootLoader("individuals", rootFilter)]
+      : [rootLoader(entityType, rootFilter)];
+    const firstPages = await Promise.all(loaders.map(load => load(0)));
+
+    const asRoots = (lists: any[][]): RootEntities => {
+      const [first, second] = lists.map(list => list.map(obj => thingFromJsonProperties(obj) as Entity));
+      return individuals
+        ? { entityType, rootTerms: null, classesWithIndividuals: first, orphanedIndividuals: second }
+        : { entityType, rootTerms: first, classesWithIndividuals: null, orphanedIndividuals: null };
+    };
+
+    // On capped servers, show the initial roots while the remaining pages arrive.
+    if (firstPages.some(page => page.totalPages > 1 && page.elements.length < TREE_PAGE_SIZE)) {
+      signal.throwIfAborted();
+      dispatch(receiveFirstTreeRoots({ roots: asRoots(firstPages.map(page => page.elements)), treeScopeKey,
+        requestKey, requestId, preferredRoots, ontology, specifiedRootIri }));
+    }
+    const pages = await Promise.all(firstPages.map((page, index) => readTreePages(page, loaders[index], TREE_PAGE_SIZE)));
+    return asRoots(pages);
   },
   treeThunkOptions
 );
@@ -799,7 +842,7 @@ export const getNodeChildren = createAsyncThunk(
           return {
             iri: term.getIri(),
             absoluteIdentity: absoluteIdentity + ";" + term.getIri(),
-            title: term.getName(),
+            title: String(term.getName() ?? term.getIri()),
             expandable: term.isExpandableInTree(),
             entity: term,
             numDescendants: term.getNumDescendants(),
@@ -1045,35 +1088,17 @@ const ontologiesSlice = createSlice({
       if (!startTreeRequest(state, action, true)) return;
       state.rootStatus = "loading";
     });
+    builder.addCase(receiveFirstTreeRoots, (state, action) => {
+      const { roots, requestId } = action.payload;
+      if (!ownsTreeRequest(state, action.payload) || state.treeRequests[ROOT_ENTITIES_REQUEST]?.requestId !== requestId) return;
+      setLoadedRoots(state, roots, action.payload);
+    });
     builder.addCase(
       getRootEntities.fulfilled,
       (state, action) => {
         if (!finishTreeRequest(state, action)) return;
         state.rootStatus = "succeeded";
-        let { rootTerms, classesWithIndividuals, orphanedIndividuals } =
-          action.payload;
-        // console.log("rootTerms");
-        // console.dir(rootTerms);
-        let { rootNodes, nodeChildren, automaticallyExpandedNodes } =
-          createTreeFromEntities(
-            [
-              ...(rootTerms || []),
-              ...(classesWithIndividuals || []),
-              ...(orphanedIndividuals || []),
-            ],
-            action.meta.arg.preferredRoots,
-            action.meta.arg.ontology,
-            action.meta.arg.specifiedRootIri
-          );
-
-        state.rootNodes = rootNodes;
-        state.nodeChildren = nodeChildren;
-        state.automaticallyExpandedNodes = Array.from(
-          new Set([
-            ...state.automaticallyExpandedNodes,
-            ...Array.from(automaticallyExpandedNodes),
-          ])
-        );
+        setLoadedRoots(state, action.payload, action.meta.arg);
       }
     );
     builder.addCase(getRootEntities.rejected, (state, action) => {

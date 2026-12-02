@@ -60,7 +60,7 @@ export default function createTreeFromEntities(
         ? parent.absoluteIdentity + ";" + node.getIri()
         : node.getIri(),
       iri: node.getIri(),
-      title: node.getName(),
+      title: String(node.getName() ?? node.getIri()),
       expandable: node.isExpandableInTree(),
       entity: node,
       numDescendants: node.getNumDescendants(),
