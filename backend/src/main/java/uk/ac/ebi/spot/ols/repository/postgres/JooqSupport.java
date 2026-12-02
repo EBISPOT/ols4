@@ -25,6 +25,33 @@ public final class JooqSupport {
     public static final Table<?> PG_ATTRIBUTE = DSL.table(DSL.name("pg_catalog", "pg_attribute"));
     public static final Table<?> PG_EXTENSION = DSL.table(DSL.name("pg_catalog", "pg_extension"));
 
+    private static final Condition ACTIVE_TREE_RELATIONSHIP_KINDS = DSL.condition("""
+            EXISTS (
+                SELECT 1 FROM pg_catalog.pg_class v
+                JOIN pg_catalog.pg_class validity ON validity.relnamespace = v.relnamespace
+                WHERE v.oid = to_regclass('ols_tree_relationship_kinds')
+                  AND v.relkind = 'm' AND v.relispopulated AND has_table_privilege(v.oid, 'SELECT')
+                  AND validity.oid = to_regclass('ols_tree_relationship_kinds_validity')
+                  AND validity.relkind = 'r' AND has_table_privilege(validity.oid, 'SELECT')
+                  AND EXISTS (
+                      SELECT 1 FROM pg_catalog.pg_trigger t
+                      WHERE t.tgrelid = to_regclass('ols_entities')
+                        AND t.tgname = 'ols_invalidate_tree_relationship_kinds' AND t.tgenabled = 'A'
+                  )
+                  AND EXISTS (
+                      SELECT 1 FROM pg_catalog.pg_rewrite r
+                      JOIN pg_catalog.pg_depend d ON d.objid = r.oid
+                          AND d.classid = 'pg_catalog.pg_rewrite'::regclass
+                          AND d.refclassid = 'pg_catalog.pg_class'::regclass
+                      WHERE r.ev_class = v.oid AND d.refobjid = to_regclass('ols_entities')
+                  )
+            )
+            """);
+
+    static boolean hasTreeRelationshipKinds(DSLContext dsl) {
+        return dsl.fetchExists(dsl.selectOne().where(ACTIVE_TREE_RELATIONSHIP_KINDS));
+    }
+
     // Candidate type/root/search constraints do not describe the selected subset's members.
     public static final Set<String> TREE_MEMBER_VISIBILITY_FIELDS = Set.of("isObsolete", "isDefiningOntology");
 
@@ -232,6 +259,36 @@ public final class JooqSupport {
 
     /** For a broad per-member facet, reuse the rows of the one ontology that contains all seeds. */
     public static Table<?> treeReachability(Condition members, boolean perMember, String scopedOntology) {
+        return treeReachability(members, perMember, scopedOntology, false);
+    }
+
+    static Table<?> selectedTreeReachability(Condition members, boolean useRelationshipKinds) {
+        return treeReachability(members, false, null, useRelationshipKinds);
+    }
+
+    private static Table<?> treeReachability(Condition members, boolean perMember, String scopedOntology,
+            boolean useRelationshipKinds) {
+        var legacyKinds = DSL.sql("""
+                SELECT bool_or(NOT (coalesce(a.direct_ancestors, '{}'::text[]) = coalesce(a.hierarchical_ancestors, '{}'::text[])
+                                    OR coalesce(a.direct_ancestors, '{}'::text[]) <@ coalesce(a.hierarchical_ancestors, '{}'::text[]))) AS direct_only,
+                       bool_or(NOT (coalesce(a.direct_ancestors, '{}'::text[]) = coalesce(a.hierarchical_ancestors, '{}'::text[])
+                                    OR coalesce(a.hierarchical_ancestors, '{}'::text[]) <@ coalesce(a.direct_ancestors, '{}'::text[]))) AS hierarchical_only
+                FROM ols_entities a WHERE a.ontology_id = o.ontology_id
+                """);
+        // Check the dependency and validity in the same snapshot as the traversal. A missing
+        // row (including after in-place edits) takes the original classification path.
+        var mixedOntologies = useRelationshipKinds ? DSL.sql("""
+                WHERE COALESCE((
+                    SELECT k.is_mixed FROM ols_tree_relationship_kinds k
+                    WHERE k.ontology_id = o.ontology_id AND {0}
+                      AND EXISTS (SELECT 1 FROM ols_tree_relationship_kinds_validity)
+                ), (
+                    SELECT kinds.direct_only AND kinds.hierarchical_only FROM ({1}) kinds
+                ))
+                """, ACTIVE_TREE_RELATIONSHIP_KINDS, legacyKinds) : DSL.sql("""
+                CROSS JOIN LATERAL ({0}) kinds
+                WHERE kinds.direct_only AND kinds.hierarchical_only
+                """, legacyKinds);
         var scopedNodes = scopedOntology == null ? DSL.sql("") : DSL.sql("""
                 scoped_nodes AS MATERIALIZED (
                     SELECT ontology_id, iri, direct_ancestors, hierarchical_ancestors
@@ -245,14 +302,7 @@ public final class JooqSupport {
                 ), mixed_ontologies AS MATERIALIZED (
                     SELECT o.ontology_id
                     FROM (SELECT DISTINCT ontology_id FROM members) o
-                    CROSS JOIN LATERAL (
-                        SELECT bool_or(NOT (coalesce(a.direct_ancestors, '{}'::text[]) = coalesce(a.hierarchical_ancestors, '{}'::text[])
-                                            OR coalesce(a.direct_ancestors, '{}'::text[]) <@ coalesce(a.hierarchical_ancestors, '{}'::text[]))) AS direct_only,
-                               bool_or(NOT (coalesce(a.direct_ancestors, '{}'::text[]) = coalesce(a.hierarchical_ancestors, '{}'::text[])
-                                            OR coalesce(a.hierarchical_ancestors, '{}'::text[]) <@ coalesce(a.direct_ancestors, '{}'::text[]))) AS hierarchical_only
-                        FROM ols_entities a WHERE a.ontology_id = o.ontology_id
-                    ) kinds
-                    WHERE kinds.direct_only AND kinds.hierarchical_only
+                    {6}
                 ), {4} tree_reach(member_id, member_iri, ontology_id, iri) AS (
                     SELECT {0}, {1}, m.ontology_id,
                            unnest(ARRAY[m.iri] || CASE WHEN m.direct_ancestors = m.hierarchical_ancestors
@@ -278,7 +328,7 @@ public final class JooqSupport {
                 """, perMember ? field("m", "id", String.class) : DSL.inline((String) null),
                 perMember ? field("m", "iri", String.class) : DSL.inline((String) null), members,
                 DSL.sql(perMember ? "" : "DISTINCT"), scopedNodes,
-                DSL.sql(scopedOntology == null ? "ols_entities" : "scoped_nodes"));
+                DSL.sql(scopedOntology == null ? "ols_entities" : "scoped_nodes"), mixedOntologies);
     }
 
     public static Field<String> castAsText(Field<?> field) {

@@ -669,6 +669,26 @@ public final class PostgresIntegrationTestSupport {
 
     private static void executeProductionSchema(Connection connection)
             throws IOException, InterruptedException, SQLException {
+        try (Statement statement = connection.createStatement()) {
+            statement.execute(generateProductionSchema());
+        }
+    }
+
+    public static void materializeTreeRelationshipKinds(Connection connection)
+            throws IOException, InterruptedException, SQLException {
+        String sql = generateProductionSchema("--with-tree-relationship-kinds");
+        String marker = "-- SECTION: tree_relationship_kinds\n";
+        int start = sql.indexOf(marker);
+        if (start < 0) {
+            throw new IllegalStateException("Missing production tree relationship kinds section");
+        }
+        int end = sql.indexOf("-- SECTION:", start + marker.length());
+        try (Statement statement = connection.createStatement()) {
+            statement.execute(sql.substring(start + marker.length(), end < 0 ? sql.length() : end));
+        }
+    }
+
+    private static String generateProductionSchema(String... options) throws IOException, InterruptedException {
         Path repositoryRoot = Path.of(System.getProperty("maven.multiModuleProjectDirectory", ".."));
         Path schemaGenerator = repositoryRoot.resolve("dataload/create_postgres_schema.py").normalize();
         if (!Files.isRegularFile(schemaGenerator)) {
@@ -682,6 +702,7 @@ public final class PostgresIntegrationTestSupport {
             processBuilder.command().add("--filter-property");
             processBuilder.command().add(property);
         }
+        processBuilder.command().addAll(List.of(options));
         Process process = processBuilder.start();
         String sql;
         String error;
@@ -695,9 +716,7 @@ public final class PostgresIntegrationTestSupport {
                     "Production schema generator exited with " + exitCode + ": " + error);
         }
 
-        try (Statement statement = connection.createStatement()) {
-            statement.execute(sql);
-        }
+        return sql;
     }
 
     private static void loadOntologyFixture(Connection connection) throws IOException, SQLException {
