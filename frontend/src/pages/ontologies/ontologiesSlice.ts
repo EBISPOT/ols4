@@ -277,7 +277,7 @@ function setLoadedRoots(state: Draft<OntologiesState>, roots: RootEntities,
   );
 
   // A user may expand or close branches before the remaining roots arrive.
-  const newExpandedPaths = [...automaticallyExpandedNodes].filter(path => !state.nodeChildren[path]?.length);
+  const newExpandedPaths = Array.from(automaticallyExpandedNodes).filter(path => !state.nodeChildren[path]?.length);
   for (const path of state.nodesWithChildrenLoaded) {
     nodeChildren[path] = state.nodeChildren[path];
   }

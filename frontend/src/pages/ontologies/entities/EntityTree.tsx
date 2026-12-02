@@ -173,26 +173,24 @@ export default function EntityTree({
 
   useEffect(() => {
     if (!ownsContent) return;
-    const expanded = new Set(showSiblingsEnabled ? expandedItems : manuallyExpandedNodes);
     const openPaths = new Set(expandedItems);
     // Keep the descendant expansion state for reopening, but stop fetching hidden paths.
-    for (const path of expanded) {
+    const expanded = (showSiblingsEnabled ? expandedItems : manuallyExpandedNodes).filter(path => {
       let parent = path;
       while (parent.includes(";")) {
         parent = parent.slice(0, parent.lastIndexOf(";"));
-        if (!openPaths.has(parent)) {
-          expanded.delete(path);
-          break;
-        }
+        if (!openPaths.has(parent)) return false;
       }
-    }
+      return true;
+    });
+    const visiblePaths = new Set(expanded);
     const loaded = new Set(nodesWithChildrenLoaded);
     const pending = childRequests.current;
-    for (const [path, request] of pending) {
-      if (expanded.has(path)) continue;
+    pending.forEach((request, path) => {
+      if (visiblePaths.has(path)) return;
       pending.delete(path);
       request.abort();
-    }
+    });
     for (const absoluteIdentity of expanded) {
       if (loaded.has(absoluteIdentity) || pending.has(absoluteIdentity)) continue;
       const request = dispatch(getNodeChildren({
