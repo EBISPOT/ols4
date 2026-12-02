@@ -104,10 +104,10 @@ const mcpToolGroups: McpToolGroup[] = [
       },
       {
         name: "searchClassesWithEmbeddingModel",
-        description: "Search classes using semantic/embedding-based similarity. Uses vector embeddings to find semantically similar classes, which can find related concepts even when exact terms don't match. IMPORTANT: Call listEmbeddingModels first - only models with can_embed=true can be used for text search.",
+        description: "Search classes using semantic/embedding-based similarity. Uses vector embeddings to find semantically similar classes, which can find related concepts even when exact terms don't match. Uses this server's default embedding model unless another is given. To use another, call listEmbeddingModels first - only models with can_embed=true can be used for text search.",
         params: [
           { name: "query", type: "string", required: true, description: "The natural language query to search for semantically similar classes." },
-          { name: "model", type: "string", required: true, description: "The embedding model to use. Must have can_embed=true from listEmbeddingModels." },
+          { name: "model", type: "string", required: false, description: "The embedding model to use. Defaults to this server's default embedding model: the one listEmbeddingModels marks is_default. Any other model must have can_embed=true from listEmbeddingModels." },
           { name: "ontologyId", type: "string", required: false, description: "Optional ontology ID to filter results." },
           { name: "includeCurations", type: "boolean", required: false, description: "If true (default), include curated text-to-term mapping embeddings in the search. If false, only search label embeddings." },
           { name: "pageNum", type: "integer", required: false },
@@ -142,15 +142,15 @@ const mcpToolGroups: McpToolGroup[] = [
     tools: [
       {
         name: "listEmbeddingModels",
-        description: "List available embedding models for LLM-based semantic search. Call this first to discover which models can be used with the embedding-based search tools. Returns models with their names and whether they support live embedding.",
+        description: "List available embedding models for LLM-based semantic search. The search tools use this server's default model when no model is given; call this to discover which other models can be used with searchWithEmbeddingModel and searchClassesWithEmbeddingModel. Returns models with their names, whether they support live embedding (can_embed) and which one is the default (is_default; none if this server has no default).",
         params: [],
       },
       {
         name: "searchWithEmbeddingModel",
-        description: "Search OLS entities using semantic/embedding-based similarity. Uses vector embeddings to find semantically similar entities, which can find related concepts even when exact terms don't match. IMPORTANT: Call listEmbeddingModels first - only models with can_embed=true can be used for text search.",
+        description: "Search OLS entities using semantic/embedding-based similarity. Uses vector embeddings to find semantically similar entities, which can find related concepts even when exact terms don't match. Uses this server's default embedding model unless another is given. To use another, call listEmbeddingModels first - only models with can_embed=true can be used for text search.",
         params: [
           { name: "query", type: "string", required: true, description: "The natural language query to search for semantically similar entities." },
-          { name: "model", type: "string", required: true, description: "The embedding model to use. Must have can_embed=true from listEmbeddingModels." },
+          { name: "model", type: "string", required: false, description: "The embedding model to use. Defaults to this server's default embedding model: the one listEmbeddingModels marks is_default. Any other model must have can_embed=true from listEmbeddingModels." },
           { name: "ontologyId", type: "string", required: false, description: "Optional ontology ID to filter results." },
           { name: "includeCurations", type: "boolean", required: false, description: "If true (default), include curated text-to-term mapping embeddings in the search. If false, only search label embeddings." },
           { name: "pageNum", type: "integer", required: false },
