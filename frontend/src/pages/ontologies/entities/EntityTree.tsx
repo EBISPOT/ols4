@@ -25,6 +25,7 @@ import {
   getSubsets,
   getTreeMemberCounts,
   hideCounts,
+  hideRelations,
   hideObsolete,
   hideSiblings,
   openNode,
@@ -33,6 +34,7 @@ import {
   setTreeScope,
   setTreeRequestContext,
   showCounts,
+  showRelations,
   showObsolete,
   showImported,
   hideImported,
@@ -41,9 +43,12 @@ import {
 } from "../ontologiesSlice";
 import EntityList from "./EntityList";
 import OntologyTreeView from "./OntologyTreeView";
+import { describeRelations, RelationLabel } from "./TreeRelations";
 
 const importedTermsHelp =
   "When unchecked, imported terms are hidden unless they are needed to show a path in the tree. These terms appear in grey.";
+
+const RDF_TYPE_IRI = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
 
 export default function EntityTree({
   ontology,
@@ -84,6 +89,9 @@ export default function EntityTree({
   const importedTermsHelpId = useId();
   const showSiblingsEnabled = ownsPreferences && tree.displaySiblings;
   const showCountsEnabled = !ownsPreferences || tree.displayCounts;
+  // A property tree only has subPropertyOf, so there are no relations to show
+  const canShowRelations = entityType !== "properties";
+  const showRelationsEnabled = !ownsPreferences || tree.displayRelations;
   // Stored totals include hidden obsolete members, including retained connectors.
   const needsFilteredCounts = filteringBySubsets || !showImportedEnabled || !showObsoleteEnabled;
   // Ordinary counts retain their existing obsolete-mode restriction.
@@ -226,6 +234,11 @@ export default function EntityTree({
     else dispatch(showCounts());
   }, [dispatch, showCountsEnabled]);
 
+  let toggleShowRelations = useCallback(() => {
+    if (showRelationsEnabled) dispatch(hideRelations());
+    else dispatch(showRelations());
+  }, [dispatch, showRelationsEnabled]);
+
   let toggleSubset = useCallback(
     (subsetIri: string) => {
       dispatch(
@@ -239,21 +252,21 @@ export default function EntityTree({
     [dispatch, selectedSubsets]
   );
 
-  function renderLabel(node: TreeNode) {
+  function renderLabel(node: TreeNode, parent?: TreeNode) {
     const numDescendants = needsFilteredCounts
       ? filteredMemberCounts[node.iri]
       : Math.max(node.numHierarchicalDescendants, node.numDescendants);
-    const relationIcon = node.childRelationToParent === "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
-      ? { file: "instance.svg", alt: "Instance of" }
-      : ["http://purl.obolibrary.org/obo/BFO_0000050", "http://purl.obolibrary.org/obo/ms#part_of"]
-        .includes(node.childRelationToParent || "")
-        ? { file: "part.svg", alt: "Part of" }
-        : undefined;
+    const relations = showRelationsEnabled
+      ? describeRelations(node.entity, node.title, node.relations ?? [], parent?.title)
+      : [];
     return (
       <>
-        {relationIcon && (
-          <img className="ols-tree-relation" src={urlJoin(process.env.PUBLIC_URL!, relationIcon.file)} alt={relationIcon.alt} />
+        {node.childRelationToParent === RDF_TYPE_IRI && (
+          <img className="ols-tree-relation" src={urlJoin(process.env.PUBLIC_URL!, "instance.svg")} alt="Instance of" />
         )}
+        {relations.filter(relation => relation.fromParent).map(relation => (
+          <RelationLabel key={relation.key} relation={relation} />
+        ))}
         <TreeLink
           ontology={ontology}
           entity={node.entity}
@@ -263,6 +276,9 @@ export default function EntityTree({
           onNavigateToEntity={onNavigateToEntity}
           onNavigateToOntology={onNavigateToOntology}
         />
+        {relations.filter(relation => !relation.fromParent).map(relation => (
+          <RelationLabel key={relation.key} relation={relation} />
+        ))}
         {showNodeCounts && (needsFilteredCounts &&
           (filteredMemberCountsStatus === "idle" || filteredMemberCountsStatus === "loading")
           ? <span style={{ color: "gray" }} aria-label="Descendant count loading">{" (…)"}</span>
@@ -294,6 +310,8 @@ export default function EntityTree({
             subsetTree={subsetTree}
             apiUrl={apiUrl}
             showImportedEnabled={showImportedEnabled}
+            showRelations={showRelationsEnabled}
+            parentTitle={node.title}
             treeScopeKey={scopeKey}
             requestKey={requestKey}
             onNavigateToEntity={(ontologyId, entity) => {
@@ -380,6 +398,17 @@ export default function EntityTree({
             }
             label="Show counts"
           />
+          {canShowRelations && (
+            <FormControlLabel
+              control={
+                <Checkbox
+                  checked={showRelationsEnabled}
+                  onClick={toggleShowRelations}
+                />
+              }
+              label="Show relations"
+            />
+          )}
           <FormControlLabel
             control={
               <Checkbox

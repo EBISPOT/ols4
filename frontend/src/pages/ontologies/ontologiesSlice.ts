@@ -7,7 +7,7 @@ import {
 } from "@reduxjs/toolkit";
 import { get, getPaginated, Page } from "../../app/api";
 import { mapToApiParams, thingFromJsonProperties } from "../../app/util";
-import Entity from "../../model/Entity";
+import Entity, { HierarchicalRelation } from "../../model/Entity";
 import Ontology from "../../model/Ontology";
 import createTreeFromEntities from "./entities/createTreeFromEntities";
 
@@ -59,6 +59,7 @@ export interface OntologiesState {
   displayImported: boolean;
   displaySiblings: boolean;
   displayCounts: boolean;
+  displayRelations: boolean;
   errorMessage: string;
   specificRootIri: string;
 }
@@ -72,6 +73,9 @@ export interface TreeNode {
   numHierarchicalDescendants: number;
   parentRelationToChild: string | null; // if applicable, relation from the parent node to this node (e.g. has_part)
   childRelationToParent: string | null; // if applicable, relation from this node to the parent node (e.g. part_of)
+  // Every relation, other than subclass and instance of, that puts this node under its
+  // parent; the two fields above summarise the first. Empty for roots and subclasses.
+  relations: HierarchicalRelation[];
 }
 export interface SubsetOption {
   iri: string;
@@ -123,6 +127,7 @@ const initialState: OntologiesState = {
   displayImported: true,
   displaySiblings: false,
   displayCounts: true,
+  displayRelations: true,
   errorMessage: "",
   specificRootIri: "",
 };
@@ -231,6 +236,9 @@ export const hideSiblings = createAction("ontologies_hide_siblings");
 export const showCounts = createAction("ontologies_show_counts");
 export const hideCounts = createAction("ontologies_hide_counts");
 
+export const showRelations = createAction("ontologies_show_relations");
+export const hideRelations = createAction("ontologies_hide_relations");
+
 export const setSelectedSubsets = createAction<string[]>(
   "ontologies_set_selected_subsets"
 );
@@ -243,8 +251,8 @@ function treeContextParams(subsetTree?: string[]): Record<string, string> {
     treeContext: "true",
   };
 }
-// Tree requests ask for nodes, not documents: identity, label, parent links, child
-// flags and counts (the backend's view=tree). The full documents made a page of
+// Tree requests ask for nodes, not documents: identity, label, parent links with the
+// labels of their relations, child flags and counts (the backend's view=tree). The full documents made a page of
 // 1000 cohorts 38 MB. Listings that show descriptions keep the full view.
 const TREE_NODE_VIEW = { view: "tree" };
 const TREE_PAGE_SIZE = 1000;
@@ -835,9 +843,8 @@ export const getNodeChildren = createAsyncThunk(
           seenChildIris.add(term.getIri());
           return true;
         })
-        .map((term: Entity) => {
-          const parenthoodMetadata =
-            term.getHierarchicalParentReificationAxioms(entityIri);
+        .map((term: Entity): TreeNode => {
+          const relations = term.getHierarchicalParentRelations(entityIri);
           const isIndividual = term.getType() === "individual";
           return {
             iri: term.getIri(),
@@ -847,13 +854,12 @@ export const getNodeChildren = createAsyncThunk(
             entity: term,
             numDescendants: term.getNumDescendants(),
             numHierarchicalDescendants: term.getNumHierarchicalDescendants(),
-            // Reified hierarchicalParent metadata wins (e.g. isSubCohortOf between
-            // individuals); individuals without it hang under their rdf:type class.
-            parentRelationToChild:
-              parenthoodMetadata?.["parentRelationToChild"]?.[0] || null,
+            // Reified hierarchicalParent relations win (e.g. isSubCohortOf between
+            // individuals); individuals without one hang under their rdf:type class.
+            parentRelationToChild: relations[0]?.parentRelationToChild || null,
             childRelationToParent:
-              parenthoodMetadata?.["childRelationToParent"]?.[0] ||
-              (isIndividual ? RDF_TYPE_IRI : null),
+              relations[0]?.childRelationToParent || (isIndividual ? RDF_TYPE_IRI : null),
+            relations,
           };
         }),
     };
@@ -883,6 +889,7 @@ const ontologiesSlice = createSlice({
       state.displayImported = initialState.displayImported;
       state.displaySiblings = initialState.displaySiblings;
       state.displayCounts = initialState.displayCounts;
+      state.displayRelations = initialState.displayRelations;
     });
     builder.addCase(setTreeRequestContext, (state, action) => {
       if (state.treeScopeKey !== action.payload.scopeKey) return;
@@ -1225,6 +1232,12 @@ const ontologiesSlice = createSlice({
     });
     builder.addCase(hideCounts, (state: OntologiesState) => {
       state.displayCounts = false;
+    });
+    builder.addCase(showRelations, (state) => {
+      state.displayRelations = true;
+    });
+    builder.addCase(hideRelations, (state) => {
+      state.displayRelations = false;
     });
     builder.addCase(
       setSelectedSubsets,

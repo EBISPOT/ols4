@@ -11,7 +11,7 @@ import { getDirectChildrenEntities } from '../src/pages/ontologies/ontologiesSli
 import Ontology from '../src/model/Ontology';
 import { StaticRouter } from 'react-router-dom/server';
 import { thingFromJsonProperties } from '../src/app/util';
-import { getRootEntities, getAncestors, getTreeMemberCounts, getNodeChildren, hideCounts, showCounts, hideImported, showObsolete, setTreeRequestContext } from '../src/pages/ontologies/ontologiesSlice';
+import { getRootEntities, getAncestors, getTreeMemberCounts, getNodeChildren, hideCounts, showCounts, hideImported, hideRelations, showObsolete, setTreeRequestContext } from '../src/pages/ontologies/ontologiesSlice';
 
 // Initialize the same two ownership scopes used by the mounted component.
 const setTreeScope = (scopeKey: string, preferredRoots = false) => {
@@ -169,6 +169,73 @@ test('ordinary imports-visible badges retain BFO totals and obsolete-mode restri
   assert(!render().includes(' (34)'));
 });
 
+test('the tree names each relation to the parent, read down from it when the ontology declares the inverse, unless relations are hidden', () => {
+  const s = configureStore({ reducer: { ontologies: reducer }, middleware: g => g({ serializableCheck: false }) });
+  const scopeKey = JSON.stringify(['', 'native', 'classes']);
+  const ontology = new Ontology({ ontologyId: 'native', type: ['ontology'], preferredRoot: [] });
+  s.dispatch(setTreeScope(scopeKey));
+  const OBO = 'http://purl.obolibrary.org/obo/', COHO = 'http://www.ebi.ac.uk/coho/';
+  // What view=tree keeps of linkedEntities: the labels of the relations on the parent links
+  const linkedEntities = Object.fromEntries(Object.entries({
+    [OBO + 'BFO_0000050']: 'part of', [OBO + 'BFO_0000051']: 'has part',
+    [COHO + 'has_patients_with']: 'has_patients_with', [COHO + 'isCohortOf']: 'isCohortOf', [COHO + 'hasCohort']: 'hasCohort',
+  }).map(([iri, label]) => [iri, { label: [label] }]));
+  const under = (...axioms: object[]) => [{ type: ['reification'], value: 'Whole', axioms }];
+  const term = (iri: string, props: object = {}) => thingFromJsonProperties({
+    iri, label: [iri], type: ['class'], ontologyId: 'native', isDefiningOntology: true, linkedEntities, ...props });
+  const selectedEntity = term('Cohort', { type: ['individual'],
+    hierarchicalParent: under({ childRelationToParent: COHO + 'has_patients_with' }) });
+  const entities = [
+    term('Whole', { hasHierarchicalChildren: true }),
+    term('Subclass', { directParent: ['Whole'], hierarchicalParent: ['Whole'] }),
+    term('Part', { hierarchicalParent: under({ childRelationToParent: OBO + 'BFO_0000050', parentRelationToChild: OBO + 'BFO_0000051' }) }),
+    selectedEntity,
+    // Two relations to one parent, only the second with an inverse
+    term('Member', { type: ['individual'], hierarchicalParent: under({ childRelationToParent: COHO + 'has_patients_with' },
+      { childRelationToParent: COHO + 'isCohortOf', parentRelationToChild: COHO + 'hasCohort' }) }),
+    term('Unlabelled', { linkedEntities: {}, hierarchicalParent: under({ childRelationToParent: 'https://example.org/relations#locatedNear' }) }),
+  ];
+  const requestKey = JSON.stringify([scopeKey, 'en', selectedEntity, '', false, false, true, false, []]);
+  s.dispatch(setTreeRequestContext({ scopeKey, requestKey }));
+  const arg = { ontology, preferredRoots: false, treeScopeKey: scopeKey, requestKey };
+  s.dispatch(getAncestors.pending('ancestors', arg));
+  s.dispatch(getAncestors.fulfilled(entities, 'ancestors', arg));
+
+  const member = s.getState().ontologies.nodeChildren['Whole'].find((node: any) => node.iri === 'Member');
+  assert.deepEqual(member.relations, [
+    { childRelationToParent: COHO + 'has_patients_with', parentRelationToChild: null },
+    { childRelationToParent: COHO + 'isCohortOf', parentRelationToChild: COHO + 'hasCohort' },
+  ]);
+  // The first relation's summary is not paired with the second relation's inverse
+  assert.equal(member.childRelationToParent, COHO + 'has_patients_with');
+  assert.equal(member.parentRelationToChild, null);
+
+  const render = (entityType: 'classes' | 'properties' = 'classes') => renderToStaticMarkup(<Provider store={s}><StaticRouter location="/"><EntityTree
+    ontology={ontology} entityType={entityType} selectedEntity={selectedEntity} lang="en"
+    onNavigateToEntity={() => {}} onNavigateToOntology={() => {}} /></StaticRouter></Provider>);
+  const showRelations = (markup: string) => markup.match(/<label\b[\s\S]*?<\/label>/g)!.find(label => label.includes('Show relations'));
+  const html = render();
+  assert(showRelations(html)!.includes('checked=""'), 'Show relations is ticked by default');
+  const down = (parent: string, label: string, child: string) => new RegExp(`<span class="ols-tree-relation-label" title="${parent} ${label} ${child}"><span aria-hidden="true">↑ </span>${label}</span>(<span[^>]*>[^<]*</span>)*<span><a [^>]*>${child}</a>`);
+  const up = (child: string, label: string, parent: string) => new RegExp(`<a [^>]*>${child}</a></span>(<span[^>]*>.*?</span>)*<span class="ols-tree-relation-label" title="${child} ${label} ${parent}">${label}<span aria-hidden="true"> ↑</span></span>`);
+  assert.match(html, down('Whole', 'has part', 'Part'));
+  assert.match(html, up('Cohort', 'has_patients_with', 'Whole'));
+  assert.match(html, down('Whole', 'hasCohort', 'Member'));
+  assert.match(html, up('Member', 'has_patients_with', 'Whole'));
+  // A relation OLS has no label for is named by its IRI's local name
+  assert.match(html, up('Unlabelled', 'locatedNear', 'Whole'));
+  assert.equal((html.match(/class="ols-tree-relation-label"/g) || []).length, 5, 'a subclass has no relation label');
+  assert(!html.includes('part.svg') && !html.includes('alt="Instance of"'));
+
+  s.dispatch(hideRelations());
+  const hidden = render();
+  assert(!showRelations(hidden)!.includes('checked=""'));
+  assert(!hidden.includes('ols-tree-relation-label'));
+  for (const child of ['Part', 'Cohort', 'Member', 'Unlabelled']) assert.match(hidden, new RegExp(`<a [^>]*>${child}</a>`));
+  // A property tree has only subPropertyOf, so it offers no relations to show
+  assert.equal(showRelations(render('properties')), undefined);
+});
+
 for (const counts of [{ Country: 3, Area: 3 }, {}]) {
   test(`subset badges use selected-member totals only: ${JSON.stringify(counts)}`, () => {
     const s = configureStore({ reducer: { ontologies: reducer }, middleware: g => g({ serializableCheck: false }) });
@@ -309,6 +376,34 @@ for (const status of ['loading', 'failed', 'empty'] as const) {
     assert.equal(html.includes('No direct children match the current settings.'), status === 'empty');
   });
 }
+
+test('a wide branch table names each row\'s relation to the parent when relations are shown', () => {
+  const s = configureStore({ reducer: { ontologies: reducer }, middleware: g => g({ serializableCheck: false }) });
+  s.dispatch(setTreeScope('paging'));
+  s.dispatch({ type: 'ontologies_set_tree_request_context', payload: { scopeKey: 'paging', requestKey: 'current' } });
+  const RO = 'http://purl.obolibrary.org/obo/', COHO = 'http://www.ebi.ac.uk/coho/';
+  // Full documents, as the table requests them: linkedEntities labels every IRI they mention
+  const linkedEntities = { [RO + 'RO_0001025']: { label: ['located in'] }, [RO + 'RO_0001015']: { label: ['location of'] },
+    [COHO + 'has_data_collection_location']: { label: ['has_data_collection_location'] } };
+  const row = (iri: string, type: string, axioms: object[]) => thingFromJsonProperties({ iri, label: [iri], type: [type],
+    ontologyId: 'coho', linkedEntities, hierarchicalParent: [{ type: ['reification'], value: 'Europe', axioms }] });
+  const rows = [
+    row('Armenia', 'individual', [{ childRelationToParent: RO + 'RO_0001025', parentRelationToChild: RO + 'RO_0001015' }]),
+    row('UK Biobank', 'individual', [{ childRelationToParent: COHO + 'has_data_collection_location' }]),
+  ];
+  const arg = { treeScopeKey: 'paging', requestKey: 'current', entityIri: 'Europe', tableKey: 'Europe' };
+  s.dispatch(getDirectChildrenEntities.pending('table', arg));
+  s.dispatch(getDirectChildrenEntities.fulfilled({ elements: rows, totalElements: 2 } as any, 'table', arg));
+  const render = (showRelations: boolean) => renderToStaticMarkup(<Provider store={s}><StaticRouter location="/"><EntityList
+    ontologyId="coho" entityType="classes" parentEntityIri="Europe" tableKey="Europe" treeScopeKey="paging" requestKey="current"
+    showRelations={showRelations} parentTitle="Europe" /></StaticRouter></Provider>);
+  const shown = render(true);
+  assert(shown.includes('>Relation</td>'));
+  assert(shown.includes('title="Europe location of Armenia"><span aria-hidden="true">↑ </span>location of</span>'));
+  assert(shown.includes('title="UK Biobank has_data_collection_location Europe">has_data_collection_location<span aria-hidden="true"> ↑</span>'));
+  const hidden = render(false);
+  assert(!hidden.includes('>Relation</td>') && !hidden.includes('ols-tree-relation-label'));
+});
 
 for (const hosted of [false, true]) {
   test(`callback-driven embedded table renders without requiring a Router: hosted=${hosted}`, () => {

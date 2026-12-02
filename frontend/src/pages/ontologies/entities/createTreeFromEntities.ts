@@ -1,4 +1,4 @@
-import Entity from "../../../model/Entity";
+import Entity, { HierarchicalRelation } from "../../../model/Entity";
 import Ontology from "../../../model/Ontology";
 import extractEntityHierarchy from "./extractEntityHierarchy";
 import { TreeNode } from "../ontologiesSlice";
@@ -37,7 +37,7 @@ export default function createTreeFromEntities(
   return {
     allNodes: allNodes,
     rootNodes: rootEntities.map((rootEntity) =>
-      createTreeNode(rootEntity, undefined, new Set(), null, null)
+      createTreeNode(rootEntity, undefined, new Set(), null, null, [])
     ),
     nodeChildren,
     automaticallyExpandedNodes
@@ -49,6 +49,7 @@ export default function createTreeFromEntities(
     ancestorIris: Set<string>,
     parentRelationToChild:string|null,
     childRelationToParent:string|null,
+    relations:HierarchicalRelation[],
   ): TreeNode {
     // Detect actual repeated IRIs on this path, rather than treating depth as a cycle.
     const path = new Set(ancestorIris).add(node.getIri());
@@ -66,13 +67,14 @@ export default function createTreeFromEntities(
       numDescendants: node.getNumDescendants(),
       numHierarchicalDescendants: node.getNumHierarchicalDescendants(),
       parentRelationToChild,
-      childRelationToParent
+      childRelationToParent,
+      relations
     };
 
     allNodes.push(treeNode)
 
     nodeChildren[treeNode.absoluteIdentity] = childNodes.map((childNode) =>
-      createTreeNode(childNode.child, treeNode, path, childNode.parentRelationToChild, childNode.childRelationToParent)
+      createTreeNode(childNode.child, treeNode, path, childNode.parentRelationToChild, childNode.childRelationToParent, childNode.relations)
     );
 
     if(node.isExpandableInTree() && childNodes.length > 0) {

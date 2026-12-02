@@ -71,8 +71,19 @@ covering that table page to preserve its size and position.
 
 The browser and embedded widget share Headless Tree for expansion, focus
 and keyboard navigation. OLS supplies path-specific item IDs, source badges,
-imported and obsolete context, counts, and child tables. The branch shows
+imported and obsolete context, counts, relation labels and child tables. The branch shows
 the required path to the selected term above its table when reopened.
+
+A node placed under its parent by a configured hierarchical property, rather
+than by subclass or rdf:type, names that relation. The dataload reads every
+hierarchical property as child → parent and records it on the reified
+`hierarchicalParent` as `childRelationToParent`, with `parentRelationToChild`
+when the ontology declares an `owl:inverseOf` (in either direction). With an
+inverse the label reads down from the parent and precedes the node
+(`↑ has part`); without one it reads up and follows it (`part of ↑`). The
+tooltip spells out the statement. `view=tree` keeps the labels of those
+relations in `linkedEntities`. Wide-branch tables add a Relation column, and
+the Show relations option (on by default; not offered for properties) hides both.
 
 Subset definition identity is independent of currently eligible member counts.
 A selected imported-only or obsolete-only subset remains checked with count zero

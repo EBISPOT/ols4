@@ -20,7 +20,7 @@ interface OntologyTreeViewProps {
   isWide: (node: TreeNode) => boolean;
   setExpanded: (node: TreeNode, expanded: boolean) => void;
   activate: (node: TreeNode) => void;
-  renderLabel: (node: TreeNode) => ReactNode;
+  renderLabel: (node: TreeNode, parent?: TreeNode) => ReactNode;
   renderDetails: (node: TreeNode) => ReactNode;
 }
 
@@ -139,7 +139,7 @@ export default function OntologyTreeView({
               {expanded ? "▾" : "▸"}
             </button>
           ) : <span className="ols-tree-toggle" aria-hidden="true" />}
-          <span className="ols-tree-caption">{renderLabel(node)}</span>
+          <span className="ols-tree-caption">{renderLabel(node, nodes.get(item.getItemMeta().parentId))}</span>
         </div>
         {children.length > 0 && (
           <div role="group" className="ols-tree-children">{children.map(renderItem)}</div>

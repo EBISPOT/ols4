@@ -6,6 +6,7 @@ import Entity from "../../../model/Entity";
 import { getEntities, getDirectChildrenEntities, directChildrenTableKey } from "../ontologiesSlice";
 import Individual from "../../../model/Individual";
 import Property from "../../../model/Property";
+import { describeRelations, RelationLabel } from "./TreeRelations";
 
 type EntityListProps = {
   ontologyId: string;
@@ -17,6 +18,9 @@ type EntityListProps = {
   subsetTree?: string[];
   apiUrl?: string;
   showImportedEnabled?: boolean;
+  // For a tree's direct children: show each row's relation to the parent, titled parentTitle
+  showRelations?: boolean;
+  parentTitle?: string;
   treeScopeKey?: string;
   requestKey?: string;
   onNavigateToEntity?: (ontologyId: string, entity: Entity) => void;
@@ -47,6 +51,8 @@ function EntityListContent({
   subsetTree,
   apiUrl,
   showImportedEnabled,
+  showRelations,
+  parentTitle,
   treeScopeKey,
   requestKey,
   onNavigateToEntity,
@@ -415,9 +421,29 @@ function EntityListContent({
     return linkedEntities.getLabelForIri(iri) || iri.split("/").pop() || iri;
   };
 
+  // The relations, other than subclass and instance of, that put each direct child under
+  // the parent, as the tree shows them on the rows it lists inline
+  const rowRelations = (entity: Entity) => parentEntityIri && showRelations && entity.getType() !== "property"
+    ? describeRelations(entity, String(entity.getName() ?? entity.getIri()),
+        entity.getHierarchicalParentRelations(parentEntityIri), parentTitle)
+    : [];
+  const relationColumn: Column = {
+    name: "Relation",
+    sortable: false,
+    selector: (entity: Entity) => {
+      const relations = rowRelations(entity);
+      return relations.length
+        ? relations.map(relation => <RelationLabel key={relation.key} relation={relation} />)
+        : "—";
+    },
+  };
+
   // Merge columns based on the entity type.
   let columns = [...baseColumns];
 
+  if (entities.some(entity => rowRelations(entity).length > 0)) {
+    columns.push(relationColumn);
+  }
   if (entityType === "individuals") {
     columns.push(individualTypeColumn);
   } else if (entityType === "properties") {

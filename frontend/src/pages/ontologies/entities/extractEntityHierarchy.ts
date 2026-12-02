@@ -1,5 +1,5 @@
 import Multimap from "multimap";
-import Entity from "../../../model/Entity";
+import Entity, { HierarchicalRelation } from "../../../model/Entity";
 
 /* Unflattens a list of entities into:
  *	- A list of root entities
@@ -13,6 +13,7 @@ import Entity from "../../../model/Entity";
 	child:Entity
 	parentRelationToChild:string|null
 	childRelationToParent:string|null
+	relations:HierarchicalRelation[]
  }
 
 export default function extractEntityHierarchy(entities: Entity[]): {
@@ -40,53 +41,21 @@ export default function extractEntityHierarchy(entities: Entity[]): {
 	continue;
       }
 
-      var parentRelationToChild, childRelationToParent
-
-      if(entity.getType() === 'individual') {
-
-	// Individuals hang under their rdf:type classes, but a reified
-	// hierarchicalParent (e.g. isSubCohortOf between individuals) carries its
-	// own relation metadata which takes precedence.
-
-	childRelationToParent =
-		(parentRelation.getMetadata()
-			&& parentRelation.getMetadata()['childRelationToParent']
-			&& parentRelation.getMetadata()['childRelationToParent'][0])
-		|| 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type'
-
-	parentRelationToChild =
-		(parentRelation.getMetadata()
-			&& parentRelation.getMetadata()['parentRelationToChild']
-			&& parentRelation.getMetadata()['parentRelationToChild'][0])
-		|| null
-
-      } else if(entity.getType() == 'class') {
-
-	// In the case of classes, the relations are provided in the metadata.
-
-	parentRelationToChild = 
-		parentRelation.getMetadata()
-			&& parentRelation.getMetadata()['parentRelationToChild'] 
-			&& parentRelation.getMetadata()['parentRelationToChild'][0];
-
-	childRelationToParent = 
-		parentRelation.getMetadata()
-			&& parentRelation.getMetadata()['childRelationToParent'] 
-			&& parentRelation.getMetadata()['childRelationToParent'][0];
-
-      } else {
-
-	// In the case of properties, there are no relations to show.
-	// (it would always be just subPropertyOf)
-	//
-
-      }
+      // Classes and individuals carry their relations on the reified
+      // hierarchicalParent (e.g. part of, or isSubCohortOf between individuals).
+      // Individuals without one hang under their rdf:type classes. Properties
+      // have no relation to show: it would always be just subPropertyOf.
+      const relations = entity.getType() === 'property'
+	? []
+	: entity.getHierarchicalParentRelations(parentIri)
 
       let relation = {
 	parent: parentEntity,
 	child: entity,
-	parentRelationToChild,
-	childRelationToParent
+	parentRelationToChild: relations[0]?.parentRelationToChild || null,
+	childRelationToParent: relations[0]?.childRelationToParent
+		|| (entity.getType() === 'individual' ? 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type' : null),
+	relations
       }
 
       childToParentRelations.set(entity.getIri(), relation);

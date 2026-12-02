@@ -53,6 +53,21 @@ button.ols-tree-toggle {
   margin-inline-end: 0.25rem;
 }
 
+/* The relation between a node and its parent, e.g. "↑ has part" or "part of ↑" */
+.ols-tree-relation-label {
+  margin-inline: 0.25rem;
+  padding: 0 0.35rem;
+  border-radius: 0.25rem;
+  background: #efe6f5;
+  color: #734595;
+  font-size: 0.8em;
+  white-space: nowrap;
+}
+
+.ols-tree-relation-label:first-child {
+  margin-inline-start: 0;
+}
+
 .ols-tree-children {
   margin-inline-start: 20px;
 }

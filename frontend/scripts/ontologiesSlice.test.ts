@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { configureStore } from '@reduxjs/toolkit';
-import reducer, { getAllOntologies, getOntology, getAncestors, getRootEntities, getNodeChildren, getSubsets, getTreeMemberCounts, getDirectChildrenEntities, setSelectedSubsets, resetTreeContent, setTreeScope as initializeTreeScope, treePreferencesScopeKey, hideImported, showObsolete, showSiblings, hideCounts, disablePreferredRoots, openNode, closeNode } from '../src/pages/ontologies/ontologiesSlice';
+import reducer, { getAllOntologies, getOntology, getAncestors, getRootEntities, getNodeChildren, getSubsets, getTreeMemberCounts, getDirectChildrenEntities, setSelectedSubsets, resetTreeContent, setTreeScope as initializeTreeScope, treePreferencesScopeKey, hideImported, showObsolete, showSiblings, hideCounts, hideRelations, disablePreferredRoots, openNode, closeNode } from '../src/pages/ontologies/ontologiesSlice';
 import Ontology from '../src/model/Ontology';
 import { createAppStore, store as appStore } from '../src/app/store';
 import Individual from '../src/model/Individual';
@@ -72,8 +72,8 @@ const args = (requestKey = 'first') => ({ ontology: new Ontology({ ontologyId: '
 const term = (iri: string) => thingFromJsonProperties({ iri, ontologyId: 'coho', type: ['class'], label: [iri] });
 
 const preferences = (s: any) => {
-  const { preferredRoots, displayImported, displayObsolete, displaySiblings, displayCounts } = s.getState().ontologies;
-  return { preferredRoots, displayImported, displayObsolete, displaySiblings, displayCounts };
+  const { preferredRoots, displayImported, displayObsolete, displaySiblings, displayCounts, displayRelations } = s.getState().ontologies;
+  return { preferredRoots, displayImported, displayObsolete, displaySiblings, displayCounts, displayRelations };
 };
 
 for (const preferredRoots of [true, false]) {
@@ -85,8 +85,9 @@ for (const preferredRoots of [true, false]) {
     s.dispatch(showObsolete());
     s.dispatch(showSiblings());
     s.dispatch(hideCounts());
+    s.dispatch(hideRelations());
     s.dispatch(setSelectedSubsets([subset]));
-    const expected = { preferredRoots, displayImported: false, displayObsolete: true, displaySiblings: true, displayCounts: false };
+    const expected = { preferredRoots, displayImported: false, displayObsolete: true, displaySiblings: true, displayCounts: false, displayRelations: false };
     // Same actions as a new EntityTree mount: scope initialization, then fresh
     // content ownership. Include term changes, browse return and back/forward.
     for (const requestKey of ['browse', 'native term', 'imported term', 'browse', 'imported term', 'native term', 'native term']) {
@@ -110,6 +111,7 @@ for (const destination of [scope('efo'), scope('coho', 'individuals'), scope('co
     s.dispatch(showObsolete());
     s.dispatch(showSiblings());
     s.dispatch(hideCounts());
+    s.dispatch(hideRelations());
     s.dispatch(setSelectedSubsets([subset]));
     s.dispatch(getSubsets.pending('subsets', args()));
     s.dispatch(getSubsets.fulfilled([{ iri: subset, label: 'IHCC', numMembers: 77 }], 'subsets', args()));
@@ -126,8 +128,8 @@ for (const destination of [scope('efo'), scope('coho', 'individuals'), scope('co
     assert.deepEqual(state.nodeChildren, {});
     assert.equal(state.numPendingTreeRequests, 0);
     assert.deepEqual(preferences(s), destination === scope('coho', 'individuals')
-      ? { preferredRoots: false, displayImported: false, displayObsolete: true, displaySiblings: true, displayCounts: false }
-      : { preferredRoots: false, displayImported: true, displayObsolete: false, displaySiblings: false, displayCounts: true });
+      ? { preferredRoots: false, displayImported: false, displayObsolete: true, displaySiblings: true, displayCounts: false, displayRelations: false }
+      : { preferredRoots: false, displayImported: true, displayObsolete: false, displaySiblings: false, displayCounts: true, displayRelations: true });
   });
 }
 
@@ -135,7 +137,7 @@ test('a new scope initializes preferred roots from its own ontology and resets p
   const s = setup();
   s.dispatch(hideImported());
   s.dispatch(setTreeScope(scope('efo'), true));
-  assert.deepEqual(preferences(s), { preferredRoots: true, displayImported: true, displayObsolete: false, displaySiblings: false, displayCounts: true });
+  assert.deepEqual(preferences(s), { preferredRoots: true, displayImported: true, displayObsolete: false, displaySiblings: false, displayCounts: true, displayRelations: true });
   s.dispatch(disablePreferredRoots());
   s.dispatch(setTreeScope(scope('efo'), true));
   assert.equal(s.getState().ontologies.preferredRoots, false);
@@ -148,7 +150,7 @@ for (const [sourceType, destinationType] of [['classes', 'individuals'], ['indiv
       const sourceScope = scope('coho', sourceType), destinationScope = scope('coho', destinationType);
       s.dispatch(setTreeScope(sourceScope, preferredRoots));
       context(s, sourceScope, 'source');
-      s.dispatch(hideImported()); s.dispatch(hideCounts()); s.dispatch(showObsolete()); s.dispatch(showSiblings());
+      s.dispatch(hideImported()); s.dispatch(hideCounts()); s.dispatch(hideRelations()); s.dispatch(showObsolete()); s.dispatch(showSiblings());
       s.dispatch(setSelectedSubsets([subset]));
       const expected = preferences(s);
       const old = { ...args('source'), treeScopeKey: sourceScope, entityType: sourceType, entityIri: 'old', absoluteIdentity: 'old' };
@@ -480,9 +482,10 @@ test('native counts distinguish pending, confirmed zero and failure and reject l
 for (const individual of overlapIndividuals) {
   test(`generated overlap metadata survives the frontend model: ${individual.iri}`, () => {
     const entity = new Individual(individual);
-    const metadata = entity.getHierarchicalParentReificationAxioms('https://example.org/relations#Target');
-    assert.deepEqual(metadata.childRelationToParent, ['https://example.org/relations#p', 'https://example.org/relations#q']);
-    assert.deepEqual(metadata.parentRelationToChild, ['https://example.org/relations#pInverse', 'https://example.org/relations#qInverse']);
+    assert.deepEqual(entity.getHierarchicalParentRelations('https://example.org/relations#Target'), [
+      { childRelationToParent: 'https://example.org/relations#p', parentRelationToChild: 'https://example.org/relations#pInverse' },
+      { childRelationToParent: 'https://example.org/relations#q', parentRelationToChild: 'https://example.org/relations#qInverse' },
+    ]);
   });
 }
 
@@ -502,6 +505,28 @@ test('generated overlapping individual parents keep the relation in the actual c
       assert.equal(child.childRelationToParent, 'https://example.org/relations#p');
       assert.equal(child.parentRelationToChild, 'https://example.org/relations#pInverse');
     }
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test('the child thunk keeps every relation to the parent paired with its own inverse', async () => {
+  const s = setup();
+  const R = 'https://example.org/relations#';
+  // Only the second relation has an inverse: merged metadata would pair p with qInverse
+  const child = { iri: R + 'Child', label: ['Child'], type: ['entity', 'individual'], ontologyId: 'coho',
+    hierarchicalParent: [{ type: ['reification'], value: R + 'Target', axioms: [
+      { childRelationToParent: R + 'p' }, { childRelationToParent: R + 'q', parentRelationToChild: R + 'qInverse' },
+    ] }, { type: ['reification'], value: R + 'Elsewhere', axioms: [{ childRelationToParent: R + 'r' }] }] };
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () => ({ ok: true, json: async () => ({ elements: [child], totalElements: 1, totalPages: 1 }) })) as any;
+  try {
+    const result = await s.dispatch(getNodeChildren({ ...args(), entityTypePlural: 'classes',
+      entityIri: R + 'Target', absoluteIdentity: 'Target' })).unwrap();
+    assert.deepEqual(result.children[0].relations, [
+      { childRelationToParent: R + 'p', parentRelationToChild: null },
+      { childRelationToParent: R + 'q', parentRelationToChild: R + 'qInverse' },
+    ]);
+    assert.equal(result.children[0].childRelationToParent, R + 'p');
+    assert.equal(result.children[0].parentRelationToChild, null);
   } finally { globalThis.fetch = originalFetch; }
 });
 

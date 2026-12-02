@@ -3,6 +3,14 @@ import { LinkedEntity } from "./LinkedEntities";
 import Reified from "./Reified";
 import Thing from "./Thing";
 
+// A relation that puts an entity under a hierarchical parent. The dataload reads every
+// configured hierarchical property as child → parent, so childRelationToParent is always
+// there; parentRelationToChild is its inverse, there only when the ontology declares one.
+export interface HierarchicalRelation {
+  childRelationToParent: string;
+  parentRelationToChild: string | null;
+}
+
 export default abstract class Entity extends Thing {
   abstract getParents(): Reified<any>[];
   abstract getSuperEntities(): Reified<any>[];
@@ -208,16 +216,24 @@ export default abstract class Entity extends Thing {
       : 0;
   }
 
-  getHierarchicalParentReificationAxioms(parentIri: string): any {
-    let hierarchicalParents = Reified.fromJson<any>(
-      this.properties["hierarchicalParent"]
-    );
-
-    for (let p of hierarchicalParents) {
-      if (p.value === parentIri) {
-        return p.getMetadata();
+  // Every relation that puts this entity under parentIri, with its inverse. Each reified
+  // axiom carries one relation, so read them one by one: Reified.getMetadata() would list
+  // the relations and the inverses separately and lose which inverse belongs to which
+  // relation when only some of them have one.
+  getHierarchicalParentRelations(parentIri: string): HierarchicalRelation[] {
+    const relations: HierarchicalRelation[] = [];
+    for (const parent of Reified.fromJson<any>(this.properties["hierarchicalParent"])) {
+      if (parent.value !== parentIri) continue;
+      for (const axiom of parent.axioms || []) {
+        const childRelationToParent = asArray<string>(axiom?.childRelationToParent)[0];
+        if (!childRelationToParent || relations.some(r => r.childRelationToParent === childRelationToParent)) continue;
+        relations.push({
+          childRelationToParent,
+          parentRelationToChild: asArray<string>(axiom.parentRelationToChild)[0] || null,
+        });
       }
     }
+    return relations;
   }
 
   extractSynonyms(synonymTypes: string | string[]): string[] {
