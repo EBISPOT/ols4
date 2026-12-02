@@ -7,6 +7,7 @@ queries restart its packaged output, so persistence is checked after shutdown.
 import gzip
 import json
 import os
+import socket
 from pathlib import Path
 import subprocess
 import sys
@@ -89,6 +90,49 @@ class PostgresBoundaryContract(unittest.TestCase):
     def query(self, sql):
         result = run("psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-c", sql)
         return json.loads(result.stdout)
+
+    def test_default_discovery_ignores_nested_copy_files(self):
+        self.convert()
+        nested = self.data / "unrelated"
+        nested.mkdir()
+        for table in ("entities", "embedding_nodes", "autosuggest"):
+            (nested / f"unexpected_{table}.pgbin").write_bytes(b"invalid COPY data")
+        self.load()
+        self.restart_packaged()
+        self.assertEqual(self.query("SELECT count(*) FROM ols_entities"), 6)
+        self.assertGreater(self.query("SELECT count(*) FROM ols_autosuggest"), 0)
+
+    def test_recursive_discovery_loads_nested_testcase_directories(self):
+        vectors = self.base / "tiny.parquet"
+        pq.write_table(pa.table({
+            "ontology_id": ["test"], "entity_type": ["class"],
+            "iri": ["https://example.test/root"], "string_type": ["LABEL"],
+            "embedding": pa.array([[1., 0., 0.]], type=pa.list_(pa.float32()))}), vectors)
+        self.convert("--embeddingParquets", vectors)
+        nested = self.data / "testcases" / "minimal"
+        nested.mkdir(parents=True)
+        for binary in self.data.glob("*.pgbin"):
+            binary.rename(nested / binary.name)
+        self.load("--recursive", vectors)
+        self.restart_packaged()
+        self.assertEqual(self.query("SELECT count(*) FROM ols_entities"), 6)
+        self.assertGreater(self.query("SELECT count(*) FROM ols_embedding_nodes"), 0)
+        self.assertGreater(self.query("SELECT count(*) FROM ols_autosuggest"), 0)
+
+    def test_custom_port_is_used_for_loading_and_restart(self):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = str(sock.getsockname()[1])
+        self.convert()
+        self.load("--port", port, "--listen-addresses", "127.0.0.1")
+        self.restart_packaged()
+        result = subprocess.run(
+            ["psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-c", "SELECT count(*) FROM ols_entities"],
+            env={**ENV, "PGHOST": "127.0.0.1", "PGPORT": port},
+            text=True, capture_output=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertGreater(int(result.stdout), 0)
 
     def test_persisted_entities_schema_search_artifacts_and_vectors(self):
         vectors = self.base / "tiny.parquet"

@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
+set -euo pipefail
+source "$(dirname -- "${BASH_SOURCE[0]}")/postgres-env.sh"
 
-if [ $# == 0 ]; then
-    echo "Usage: $0 <tsvdir>"
+if [ $# != 1 ]; then
+    echo "Usage: $0 <pgbin_dir>"
     exit 1
 fi
 
-TSV_DIR=$1
+DATA_DIR=$1
 
-# Find all embedding parquet files
-PARQUET_FILES=$(find "$TSV_DIR" -name '*.parquet' 2>/dev/null | tr '\n' ' ')
+# Use the same model files as create_datafiles.sh so COPY columns match.
+mapfile -d '' -t PARQUET_FILES < <(find "$OLS4_HOME/testcases/embeddings" -name '*.parquet' -print0 | sort -z)
 
-# Run the postgres loading script
-python3 $OLS4_HOME/dataload/load_into_postgres.py ./postgres "$TSV_DIR" $PARQUET_FILES
+# Testcase output is nested; production callers retain top-level-only discovery.
+python3 "$OLS4_HOME/dataload/load_into_postgres.py" "$(dirname -- "$PGDATA")" "$DATA_DIR" \
+    --recursive --port "$PGPORT" --listen-addresses 127.0.0.1 "${PARQUET_FILES[@]}"
