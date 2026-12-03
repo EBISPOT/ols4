@@ -684,10 +684,9 @@ export const getSubsets = createAsyncThunk(
     // Definitions are stable identity, independent of eligible member counts.
     const [definitions, facetResponse] = await Promise.all([
       readTreePages(first, loadPage),
-      get<any>(
-        `api/v2/ontologies/${ontologyId}/entities`, {
+      get<Record<string, Record<string, number>>>(
+        `api/v2/ontologies/${ontologyId}/entityFacets`, {
           type: subsetMemberTypes(entityType),
-          size: "1",
           lang,
           includeObsoleteEntities: String(showObsoleteEnabled),
           ...(showImportedEnabled === false ? { isDefiningOntology: "true" } : {}),
@@ -697,7 +696,7 @@ export const getSubsets = createAsyncThunk(
         { signal }
       ),
     ]);
-    const numMembers: Record<string, number> = facetResponse.facetFieldsToCounts?.subset || {};
+    const numMembers = facetResponse.subset || {};
     return definitions
       .map((obj: any) => thingFromJsonProperties(obj) as Entity)
       .map((subset: Entity) => ({
@@ -722,12 +721,11 @@ export const getTreeMemberCounts = createAsyncThunk(
     showImportedEnabled,
     apiUrl,
   }: any, { signal }): Promise<{ [iri: string]: number }> => {
-    const res = await get<any>(
-      `api/v2/ontologies/${ontologyId}/entities?${new URLSearchParams({
+    const res = await get<Record<string, Record<string, number>>>(
+      `api/v2/ontologies/${ontologyId}/entityFacets?${new URLSearchParams({
         type: subsetMemberTypes(entityType),
         ...(selectedSubsets.length ? { subset: selectedSubsets.join(",") } : {}),
         ...(showImportedEnabled === false ? { isDefiningOntology: "true" } : {}),
-        size: "1",
         lang,
         includeObsoleteEntities: showObsoleteEnabled,
         facetFields: "treeAncestor",
@@ -736,7 +734,7 @@ export const getTreeMemberCounts = createAsyncThunk(
       apiUrl,
       { signal }
     );
-    return res.facetFieldsToCounts?.treeAncestor || {};
+    return res.treeAncestor || {};
   },
   treeThunkOptions
 );
