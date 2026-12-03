@@ -17,7 +17,7 @@ export default function PropertyDefinitionLinks({
 
   return (
     <>
-      {property?.definedBy?.map((ontologyId) => {
+      {Array.from(new Set(property?.definedBy)).map((ontologyId) => {
         const description = `View ${label} in ${ontologyId.toUpperCase()}`;
         return (
           <Link

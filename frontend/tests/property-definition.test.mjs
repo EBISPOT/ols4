@@ -46,3 +46,18 @@ test("links the grouped relationship heading using the current entity metadata",
   assert.ok(html.includes(`href="${target}"`));
   assert.ok(html.includes("Another phenotype"));
 });
+
+test("shows each defining ontology only once", () => {
+  const html = renderAnnotations(["semapv", "semapv", "example"]);
+  assert.equal((html.match(/aria-label="View cross-species exact match in SEMAPV"/g) || []).length, 1);
+  assert.equal((html.match(/aria-label="View cross-species exact match in EXAMPLE"/g) || []).length, 1);
+});
+
+test("uses definition metadata available on a later related entity", () => {
+  const html = renderRelatedFrom(true);
+  const target = "/ontologies/semapv/properties/" +
+    encodeURIComponent(encodeURIComponent(propertyIri)) + "?lang=fr";
+  assert.ok(html.includes(`href="${target}"`));
+  assert.ok(html.includes("Another phenotype"));
+  assert.ok(html.includes("Later phenotype"));
+});

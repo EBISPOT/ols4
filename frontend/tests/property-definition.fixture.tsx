@@ -36,8 +36,8 @@ export function renderAnnotations(definedBy: string[]) {
   );
 }
 
-export function renderRelatedFrom() {
-  const { entity, linkedEntities } = example(["semapv"]);
+export function renderRelatedFrom(defineOnLaterEntity = false) {
+  const { entity, linkedEntities } = example(defineOnLaterEntity ? [] : ["semapv"]);
   const related = new Class({
     iri: "https://example.org/other",
     ontologyId: "upheno",
@@ -45,9 +45,18 @@ export function renderRelatedFrom() {
     label: "Another phenotype",
     relatedTo: [{ property: propertyIri, value: entity.getIri() }],
   });
+  const relatedFrom = [related];
+  if (defineOnLaterEntity) {
+    relatedFrom.push(new Class({
+      ...related.properties,
+      iri: "https://example.org/later",
+      label: "Later phenotype",
+      linkedEntities: example(["semapv"]).linkedEntities.linkedEntities,
+    }));
+  }
   return renderToStaticMarkup(
     <MemoryRouter initialEntries={["/?lang=fr"]}>
-      <EntityRelatedFromSection entity={entity} relatedFrom={[related]} linkedEntities={linkedEntities} />
+      <EntityRelatedFromSection entity={entity} relatedFrom={relatedFrom} linkedEntities={linkedEntities} />
     </MemoryRouter>
   );
 }
