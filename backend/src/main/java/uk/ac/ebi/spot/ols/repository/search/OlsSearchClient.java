@@ -619,7 +619,10 @@ public class OlsSearchClient {
             }
         }
         for (String facet : query.facetFields) {
-            if (!sharedFacets.containsKey(facet)) {
+            var buckets = facets.get(facet);
+            // Both queries sort by count alone. Use the original query for tied buckets so the
+            // shared query does not change their order in the v1 response.
+            if (!sharedFacets.containsKey(facet) || new HashSet<>(buckets.values()).size() < buckets.size()) {
                 facets.put(facet, executeFacetQuery(dsl, facet, query));
             }
         }
