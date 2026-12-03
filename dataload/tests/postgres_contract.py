@@ -259,6 +259,11 @@ class PostgresBoundaryContract(unittest.TestCase):
         self.load()
         self.restart_packaged()
 
+        self.assertTrue(self.query(
+            "SELECT to_json(is_mixed) FROM ols_tree_relationship_kinds WHERE ontology_id='mixed'"
+        ))
+        self.assertTrue(self.query("SELECT to_json(valid) FROM ols_tree_relationship_kinds_validity"))
+
         def counts(predicate):
             return self.query(f"""
                 SELECT json_object_agg(iri, n)
@@ -274,6 +279,14 @@ class PostgresBoundaryContract(unittest.TestCase):
         self.assertEqual(counts("true"), {root: 5, bridge: 3, cycle: 3, other: 2, dangling: 4})
         self.assertEqual(counts("search_type='individual'"),
                          {root: 1, bridge: 1, cycle: 1, other: 1, dangling: 1})
+        self.query("""
+            WITH changed AS (
+                UPDATE ols_entities SET hierarchical_ancestors='{}' WHERE iri LIKE '%/bridge'
+                RETURNING id
+            )
+            SELECT count(*) FROM changed
+        """)
+        self.assertEqual(self.query("SELECT count(*) FROM ols_tree_relationship_kinds_validity"), 0)
 
     def test_corrupt_copy_fails_without_packaging_or_running_server(self):
         self.convert()

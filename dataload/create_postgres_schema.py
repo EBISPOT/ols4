@@ -14,6 +14,7 @@ Sections:
   indexes            - All CREATE INDEX statements
   post_load          - ANALYZE loaded tables
   tree_ancestor_counts - optional data materialization, run after COPY and ANALYZE
+  tree_relationship_kinds - optional relationship classification, run after COPY and ANALYZE
 
 Usage: python create_postgres_schema.py [--filter-property <name> ...] [parquet_file ...]
 """
@@ -206,6 +207,43 @@ CREATE TABLE ols_text_tagger (
 """
 
 
+# The view dependency identifies the source snapshot. The statement trigger invalidates
+# it transactionally if the ancestry or ontology membership is edited in place.
+TREE_RELATIONSHIP_KINDS_SQL = """\
+SET LOCAL jit = off;
+CREATE MATERIALIZED VIEW ols_tree_relationship_kinds AS
+SELECT ontology_id,
+       bool_or(NOT (direct = hierarchical OR direct <@ hierarchical))
+       AND bool_or(NOT (direct = hierarchical OR hierarchical <@ direct)) AS is_mixed
+FROM (
+    SELECT ontology_id, coalesce(direct_ancestors, '{}'::text[]) AS direct,
+           coalesce(hierarchical_ancestors, '{}'::text[]) AS hierarchical
+    FROM ols_entities WHERE ontology_id IS NOT NULL
+) ancestry
+GROUP BY ontology_id;
+
+CREATE UNIQUE INDEX idx_tree_relationship_kinds_ontology
+    ON ols_tree_relationship_kinds (ontology_id);
+ANALYZE ols_tree_relationship_kinds;
+
+CREATE TABLE ols_tree_relationship_kinds_validity (valid boolean NOT NULL);
+INSERT INTO ols_tree_relationship_kinds_validity VALUES (true);
+CREATE FUNCTION ols_invalidate_tree_relationship_kinds() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS
+$$
+BEGIN
+    EXECUTE format('DELETE FROM %I.ols_tree_relationship_kinds_validity', TG_TABLE_SCHEMA);
+    RETURN NULL;
+END
+$$;
+REVOKE ALL ON FUNCTION ols_invalidate_tree_relationship_kinds() FROM PUBLIC;
+CREATE TRIGGER ols_invalidate_tree_relationship_kinds
+    AFTER INSERT OR DELETE OR UPDATE OR TRUNCATE
+    ON ols_entities FOR EACH STATEMENT EXECUTE FUNCTION ols_invalidate_tree_relationship_kinds();
+ALTER TABLE ols_entities ENABLE ALWAYS TRIGGER ols_invalidate_tree_relationship_kinds;
+"""
+
+
 # Keep the per-member closure in sync with JooqSupport.treeReachability. Seed dimensions
 # are retained so the API can apply its usual type and visibility predicates to the counts.
 # The materialized view depends on this revision's ols_entities table. Both loaders replace
@@ -360,6 +398,7 @@ def main():
     parquet_files = []
     args = sys.argv[1:]
     include_tree_ancestor_counts = "--with-tree-ancestor-counts" in args
+    include_tree_relationship_kinds = "--with-tree-relationship-kinds" in args
     i = 0
     while i < len(args):
         if args[i] == '--filter-property' and i + 1 < len(args):
@@ -425,6 +464,13 @@ def main():
     if include_tree_ancestor_counts:
         print("-- SECTION: tree_ancestor_counts")
         print(TREE_ANCESTOR_COUNTS_SQL)
+
+    if include_tree_relationship_kinds:
+        print("-- SECTION: tree_relationship_kinds")
+        print("BEGIN;")
+        print("LOCK TABLE ols_entities IN SHARE ROW EXCLUSIVE MODE;")
+        print(TREE_RELATIONSHIP_KINDS_SQL)
+        print("COMMIT;")
 
 
 if __name__ == '__main__':

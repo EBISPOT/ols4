@@ -12,6 +12,7 @@ import org.jooq.Record2;
 import org.jooq.Result;
 import org.jooq.Select;
 import org.jooq.Table;
+import org.jooq.exception.DataAccessException;
 import org.jooq.impl.DSL;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -295,10 +296,31 @@ public class OlsPostgresClient {
 
     /** Complete unfiltered selected-tree context, with class-first IRI identity. */
     public Page<JsonElement> getTreeAncestors(String ontologyId, String iri, Pageable pageable) {
+        try (Connection conn = postgresClient.getConnection()) {
+            DSLContext dsl = postgresClient.dsl(conn);
+            if (JooqSupport.hasTreeRelationshipKinds(dsl)) {
+                try {
+                    return fetchTreeAncestors(dsl, ontologyId, iri, pageable, true);
+                } catch (DataAccessException e) {
+                    // A dataload can remove the view after the availability check.
+                    if (!Set.of("42P01", "42501", "55000").contains(e.sqlState())
+                            || JooqSupport.hasTreeRelationshipKinds(dsl)) {
+                        throw e;
+                    }
+                }
+            }
+            return fetchTreeAncestors(dsl, ontologyId, iri, pageable, false);
+        } catch (SQLException e) {
+            throw new RuntimeException("getTreeAncestors failed", e);
+        }
+    }
+
+    private Page<JsonElement> fetchTreeAncestors(DSLContext dsl, String ontologyId, String iri,
+            Pageable pageable, boolean useRelationshipKinds) throws SQLException {
         Condition seed = field("m", "ontology_id", String.class).eq(ontologyId)
                 .and(field("m", "iri", String.class).eq(iri))
                 .and(field("m", "type", String.class).in("OntologyClass", "OntologyIndividual"));
-        Table<?> reach = JooqSupport.treeReachability(seed, false);
+        Table<?> reach = JooqSupport.selectedTreeReachability(seed, useRelationshipKinds);
         Table<?> ancestors = DSL.table("""
                 (SELECT DISTINCT ON (e.iri) e.iri, e.id
                  FROM ols_entities e
@@ -307,16 +329,11 @@ public class OlsPostgresClient {
                    AND (e.ontology_id, e.iri) IN (SELECT ontology_id, iri FROM {2} r)
                  ORDER BY e.iri, e.type, e.id)
                 """, DSL.val(ontologyId), DSL.val(iri), reach).as("ancestor");
-        try (Connection conn = postgresClient.getConnection()) {
-            DSLContext dsl = postgresClient.dsl(conn);
-            var matching = dsl.select(field("ancestor", "id", String.class), field("ancestor", "iri", String.class))
-                    .from(ancestors);
-            var rows = JooqSupport.fetchEntityPage(dsl, matching, List.of(field("p", "iri", String.class).asc()),
-                    pageable.getOffset(), pageable.getPageSize());
-            return new PageImpl<>(readJsonElements(rows, ENTITY_JSON), pageable, rows.get(0).get(0, Long.class));
-        } catch (SQLException e) {
-            throw new RuntimeException("getTreeAncestors failed", e);
-        }
+        var matching = dsl.select(field("ancestor", "id", String.class), field("ancestor", "iri", String.class))
+                .from(ancestors);
+        var rows = JooqSupport.fetchEntityPage(dsl, matching, List.of(field("p", "iri", String.class).asc()),
+                pageable.getOffset(), pageable.getPageSize());
+        return new PageImpl<>(readJsonElements(rows, ENTITY_JSON), pageable, rows.get(0).get(0, Long.class));
     }
 
     public Page<JsonElement> getHierarchicalParents(String id, Map<String, String> nodeProps, Pageable pageable) {

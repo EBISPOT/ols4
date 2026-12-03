@@ -51,7 +51,10 @@ EMB_NODE_BASE_COLS = ["id", "type", "entity_id", "ontology_id", "entity_type"]
 
 def generate_schema(script_dir: Path, extra_args: list[str]) -> dict[str, str]:
     """Run create_postgres_schema.py and return a dict of section_name -> SQL."""
-    cmd = [sys.executable, str(script_dir / "create_postgres_schema.py"), "--with-tree-ancestor-counts"] + extra_args
+    cmd = [
+        sys.executable, str(script_dir / "create_postgres_schema.py"),
+        "--with-tree-ancestor-counts", "--with-tree-relationship-kinds", *extra_args,
+    ]
     result = subprocess.run(cmd, capture_output=True, text=True, check=True)
 
     sections: dict[str, str] = {}
@@ -275,6 +278,8 @@ def main():
         "DROP TABLE IF EXISTS ols_pca_models CASCADE;\n"
         "DROP TABLE IF EXISTS ols_embedding_nodes CASCADE;\n"
         "DROP TABLE IF EXISTS ols_entities CASCADE;\n"
+        "DROP TABLE IF EXISTS ols_tree_relationship_kinds_validity;\n"
+        "DROP FUNCTION IF EXISTS ols_invalidate_tree_relationship_kinds();\n"
         "DROP TABLE IF EXISTS ols_autosuggest CASCADE;",
         "drop"
     )
@@ -355,6 +360,9 @@ def main():
     # --- Post-load (ANALYZE) ---
     print("=== Post-load updates ===")
     run_psql(sections["post_load"], "post_load")
+
+    print("=== Materializing tree relationship kinds ===")
+    run_psql(sections["tree_relationship_kinds"], "tree_relationship_kinds")
 
     print("=== Materializing tree ancestor counts ===")
     t_counts = time.monotonic()

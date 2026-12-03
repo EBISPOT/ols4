@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
+import org.springframework.data.domain.PageRequest;
 import uk.ac.ebi.spot.ols.testsupport.PostgresIntegrationTestSupport;
 
 import java.io.ByteArrayOutputStream;
@@ -144,6 +145,72 @@ class MixedTreeReachabilityIT {
             var empty = pg.olsPostgresClient().getTreeAncestors("mixed", NS+"L", org.springframework.data.domain.PageRequest.of(5, 1));
             assertThat(empty).isEmpty();
             assertThat(empty.getTotalElements()).isEqualTo(5);
+        }
+    }
+
+    @Test
+    void selectedTreeAncestorsUseCurrentClassificationAndFallBackAfterEditsOrSourceReplacement() throws Exception {
+        try (var pg = PostgresIntegrationTestSupport.createOlsPostgresClientRepositories(POSTGRES);
+             var conn = POSTGRES.createConnection("")) {
+            var dsl = DSL.using(conn, SQLDialect.POSTGRES);
+            var client = pg.olsPostgresClient();
+            var page = PageRequest.of(0, 2);
+            var legacy = client.getTreeAncestors("mixed", NS + "I", page);
+            var legacyFacets = counts(NS + "S", NS + "S2");
+            dsl.execute("""
+                    INSERT INTO ols_entities (id, ontology_id, iri, type, _json, hierarchical_ancestors)
+                    SELECT 'edited-' || id, 'edited', iri, type, _json,
+                        CASE WHEN iri = ? THEN ARRAY[?]::text[] ELSE '{}'::text[] END
+                    FROM ols_entities WHERE ontology_id = 'mixed' AND iri IN (?, ?, ?)
+                    """, NS + "C", NS + "P", NS + "C", NS + "P", NS + "I");
+            var legacyNonMixed = client.getTreeAncestors("edited", NS + "I", page);
+            assertThat(legacyNonMixed).isEmpty();
+            String update = """
+                    UPDATE ols_entities SET direct_ancestors = ARRAY[?]::text[]
+                    WHERE ontology_id = 'edited' AND iri = ?
+                    """;
+            try {
+                PostgresIntegrationTestSupport.materializeTreeRelationshipKinds(conn);
+                assertThat(dsl.fetchOne("""
+                        SELECT is_mixed FROM ols_tree_relationship_kinds WHERE ontology_id = 'mixed'
+                        """).get(0, Boolean.class)).isTrue();
+                assertThat(dsl.fetchOne("""
+                        SELECT is_mixed FROM ols_tree_relationship_kinds WHERE ontology_id = 'edited'
+                        """).get(0, Boolean.class)).isFalse();
+                assertThat(client.getTreeAncestors("mixed", NS + "I", page)).isEqualTo(legacy);
+                assertThat(client.getTreeAncestors("edited", NS + "I", page)).isEqualTo(legacyNonMixed);
+                assertThat(counts(NS + "S", NS + "S2")).isEqualTo(legacyFacets);
+
+                dsl.execute("REFRESH MATERIALIZED VIEW ols_tree_relationship_kinds WITH NO DATA");
+                assertThat(client.getTreeAncestors("mixed", NS + "I", page)).isEqualTo(legacy);
+                dsl.execute("REFRESH MATERIALIZED VIEW ols_tree_relationship_kinds");
+                dsl.execute("ALTER TABLE ols_entities RENAME TO previous_entities");
+                try {
+                    dsl.execute("CREATE TABLE ols_entities AS SELECT * FROM previous_entities");
+                    dsl.execute(update, NS + "C", NS + "I");
+                    var replaced = client.getTreeAncestors("edited", NS + "I", page);
+                    assertThat(replaced).extracting(e -> e.getAsJsonObject().get("iri").getAsString())
+                            .containsExactly(NS + "C", NS + "P");
+                    assertThat(replaced.getTotalElements()).isEqualTo(2);
+                } finally {
+                    dsl.execute("DROP TABLE IF EXISTS ols_entities");
+                    dsl.execute("ALTER TABLE previous_entities RENAME TO ols_entities");
+                }
+
+                // The old false classification would miss P after adding a direct-only edge.
+                dsl.execute(update, NS + "C", NS + "I");
+                assertThat(dsl.fetchCount(DSL.table("ols_tree_relationship_kinds_validity"))).isZero();
+                var edited = client.getTreeAncestors("edited", NS + "I", page);
+                assertThat(edited).extracting(e -> e.getAsJsonObject().get("iri").getAsString())
+                        .containsExactly(NS + "C", NS + "P");
+                assertThat(edited.getTotalElements()).isEqualTo(2);
+            } finally {
+                dsl.execute("DROP TRIGGER IF EXISTS ols_invalidate_tree_relationship_kinds ON ols_entities");
+                dsl.execute("DROP FUNCTION IF EXISTS ols_invalidate_tree_relationship_kinds()");
+                dsl.execute("DROP MATERIALIZED VIEW IF EXISTS ols_tree_relationship_kinds");
+                dsl.execute("DROP TABLE IF EXISTS ols_tree_relationship_kinds_validity");
+                dsl.execute("DELETE FROM ols_entities WHERE ontology_id = 'edited'");
+            }
         }
     }
 
