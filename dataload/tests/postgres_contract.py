@@ -7,6 +7,7 @@ queries restart its packaged output, so persistence is checked after shutdown.
 import gzip
 import json
 import os
+import shlex
 import socket
 from pathlib import Path
 import subprocess
@@ -22,8 +23,10 @@ DATALOAD = Path(__file__).resolve().parents[1]
 ENV = {**os.environ, "PGUSER": "postgres", "PGDATABASE": "ols4", "PGHOST": "/tmp", "PGPORT": "5432"}
 
 
-def run(*args, check=True):
-    result = subprocess.run([str(a) for a in args], capture_output=True, text=True, env=ENV, timeout=120)
+def run(*args, check=True, input_text=None):
+    result = subprocess.run(
+        [str(a) for a in args], input=input_text, capture_output=True, text=True, env=ENV, timeout=120
+    )
     if check and result.returncode:
         raise AssertionError(f"{args[0]} failed:\n{result.stdout}\n{result.stderr}")
     return result
@@ -90,6 +93,39 @@ class PostgresBoundaryContract(unittest.TestCase):
     def query(self, sql):
         result = run("psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-c", sql)
         return json.loads(result.stdout)
+
+    def test_relationship_classification_blocks_writes_until_trigger_is_installed(self):
+        self.convert()
+        self.load()
+        self.restart_packaged()
+
+        psql = ("psql", "-X", "-v", "ON_ERROR_STOP=1")
+        run(*psql, "-c", """
+            CREATE SCHEMA race;
+            CREATE TABLE race.ols_entities (
+                ontology_id text, direct_ancestors text[], hierarchical_ancestors text[]
+            );
+            INSERT INTO race.ols_entities VALUES ('test', ARRAY['direct'], '{}'::text[]);
+        """)
+
+        generated = run(sys.executable, DATALOAD / "create_postgres_schema.py",
+                        "--with-tree-relationship-kinds").stdout
+        schema_sql = generated.split("-- SECTION: tree_relationship_kinds\n", 1)[1]
+        before_index, index, after_index = schema_sql.partition("CREATE UNIQUE INDEX")
+        self.assertTrue(index)
+
+        # Run a separate writer after the view has read the source but before trigger setup.
+        insert = "INSERT INTO race.ols_entities VALUES ('test', '{}'::text[], ARRAY['hierarchical']);"
+        writer = shlex.join((*psql, "-v", "VERBOSITY=verbose",
+                             "-c", "SET lock_timeout = '100ms'; " + insert))
+        script = f"SET search_path TO race;\n{before_index}\\! {writer}\n{index}{after_index}"
+        result = run(*psql, input_text=script)
+        self.assertIn("55P03", result.stderr)  # lock_not_available
+
+        self.assertFalse(self.query("SELECT to_json(is_mixed) FROM race.ols_tree_relationship_kinds"))
+        self.assertTrue(self.query("SELECT to_json(valid) FROM race.ols_tree_relationship_kinds_validity"))
+        run(*psql, "-c", insert)
+        self.assertEqual(self.query("SELECT count(*) FROM race.ols_tree_relationship_kinds_validity"), 0)
 
     def test_default_discovery_ignores_nested_copy_files(self):
         self.convert()
