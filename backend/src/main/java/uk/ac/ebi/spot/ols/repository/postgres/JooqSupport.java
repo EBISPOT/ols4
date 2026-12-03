@@ -25,6 +25,33 @@ public final class JooqSupport {
     public static final Table<?> PG_ATTRIBUTE = DSL.table(DSL.name("pg_catalog", "pg_attribute"));
     public static final Table<?> PG_EXTENSION = DSL.table(DSL.name("pg_catalog", "pg_extension"));
 
+    private static final Condition ACTIVE_TREE_RELATIONSHIP_KINDS = DSL.condition("""
+            EXISTS (
+                SELECT 1 FROM pg_catalog.pg_class v
+                JOIN pg_catalog.pg_class validity ON validity.relnamespace = v.relnamespace
+                WHERE v.oid = to_regclass('ols_tree_relationship_kinds')
+                  AND v.relkind = 'm' AND v.relispopulated AND has_table_privilege(v.oid, 'SELECT')
+                  AND validity.oid = to_regclass('ols_tree_relationship_kinds_validity')
+                  AND validity.relkind = 'r' AND has_table_privilege(validity.oid, 'SELECT')
+                  AND EXISTS (
+                      SELECT 1 FROM pg_catalog.pg_trigger t
+                      WHERE t.tgrelid = to_regclass('ols_entities')
+                        AND t.tgname = 'ols_invalidate_tree_relationship_kinds' AND t.tgenabled = 'A'
+                  )
+                  AND EXISTS (
+                      SELECT 1 FROM pg_catalog.pg_rewrite r
+                      JOIN pg_catalog.pg_depend d ON d.objid = r.oid
+                          AND d.classid = 'pg_catalog.pg_rewrite'::regclass
+                          AND d.refclassid = 'pg_catalog.pg_class'::regclass
+                      WHERE r.ev_class = v.oid AND d.refobjid = to_regclass('ols_entities')
+                  )
+            )
+            """);
+
+    static boolean hasTreeRelationshipKinds(DSLContext dsl) {
+        return dsl.fetchExists(dsl.selectOne().where(ACTIVE_TREE_RELATIONSHIP_KINDS));
+    }
+
     // Candidate type/root/search constraints do not describe the selected subset's members.
     public static final Set<String> TREE_MEMBER_VISIBILITY_FIELDS = Set.of("isObsolete", "isDefiningOntology");
 
@@ -113,8 +140,23 @@ public final class JooqSupport {
         Condition members = subsetMembers(subsets, eligibility);
         return DSL.table("""
                 (WITH RECURSIVE candidates AS MATERIALIZED ({0}),
+                anchored AS MATERIALIZED (
+                    SELECT c.ontology_id, c.iri
+                    FROM (SELECT DISTINCT ontology_id, iri FROM candidates) c
+                    WHERE EXISTS (
+                        SELECT 1 FROM ols_entities m
+                        WHERE m.ontology_id = c.ontology_id AND m.iri = c.iri AND {2}
+                    )
+                ), unresolved AS MATERIALIZED (
+                    SELECT c.* FROM candidates c
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM anchored a WHERE a.ontology_id = c.ontology_id AND a.iri = c.iri
+                    )
+                ),
                 mixed AS MATERIALIZED (
-                    SELECT EXISTS (
+                    -- Stored ancestry already covers single-kind paths. Only unresolved
+                    -- candidates in a mixed ontology need the complete recursive closure.
+                    SELECT EXISTS (SELECT 1 FROM unresolved) AND EXISTS (
                         SELECT 1 FROM ols_entities a WHERE a.ontology_id = {1}
                             AND NOT (coalesce(a.direct_ancestors, '{}'::text[]) = coalesce(a.hierarchical_ancestors, '{}'::text[])
                                   OR coalesce(a.direct_ancestors, '{}'::text[]) <@
@@ -136,7 +178,9 @@ public final class JooqSupport {
                     SELECT m.ontology_id, unnest(ARRAY[m.iri] ||
                            CASE WHEN m.direct_ancestors = m.hierarchical_ancestors
                                 THEN m.direct_ancestors ELSE m.direct_ancestors || m.hierarchical_ancestors END)
-                    FROM ols_entities m WHERE {2}
+                    -- Resolve all remaining candidates in one scope-wide pass.
+                    FROM ols_entities m
+                    WHERE EXISTS (SELECT 1 FROM unresolved) AND m.ontology_id = {1} AND {2}
                     UNION
                     SELECT r.ontology_id, ancestors.iri
                     FROM reachable r
@@ -147,6 +191,9 @@ public final class JooqSupport {
                     ) ancestors(iri)
                 )
                 SELECT c.* FROM candidates c
+                JOIN anchored a ON a.ontology_id = c.ontology_id AND a.iri = c.iri
+                UNION ALL
+                SELECT c.* FROM unresolved c
                 JOIN reachable r ON r.ontology_id = c.ontology_id AND r.iri = c.iri)
                 """, candidates, DSL.val(ontologyId), members);
     }
@@ -157,18 +204,33 @@ public final class JooqSupport {
      */
     public static Result<Record> fetchEntityPage(DSLContext dsl, Select<?> matching,
             Collection<SortField<?>> orderBy, long offset, int size) {
+        return fetchEntityPage(dsl, matching, orderBy, offset, size, null);
+    }
+
+    public static Result<Record> fetchEntityPage(DSLContext dsl, Select<?> matching,
+            Collection<SortField<?>> orderBy, long offset, int size, Integer maxInlineChildren) {
         Table<?> matchingRows = DSL.table(DSL.name("matching"));
+        Table<?> totals = DSL.table(DSL.name("totals"));
         Table<?> page = DSL.table(DSL.name("page")).as("p");
-        var pageIds = dsl.select(DSL.asterisk()).from(matchingRows.as("p"))
+        Field<Long> total = field("totals", "value", Long.class);
+        Condition withinLimit = maxInlineChildren == null ? DSL.noCondition()
+                : DSL.field(dsl.select(total).from(totals)).le(maxInlineChildren.longValue());
+        var pageIds = dsl.select(DSL.asterisk()).from(matchingRows.as("p")).where(withinLimit)
                 .orderBy(orderBy).offset(offset).limit(size);
-        var rows = dsl.select(field("totals", "value", Long.class), field("e", "_json", byte[].class))
-                .from(dsl.select(DSL.count().as("value")).from(matchingRows).asTable("totals"))
+        var rows = dsl.select(total, field("e", "_json", byte[].class))
+                .from(totals)
                 .leftJoin(page).on(DSL.trueCondition())
                 .leftJoin(OLS_ENTITIES.as("e"))
                 .on(field("e", "id", String.class).eq(field("p", "id", String.class)))
                 .orderBy(orderBy);
-        return dsl.resultQuery("WITH matching AS MATERIALIZED ({0}), page AS ({1}) {2}",
-                matching, pageIds, rows).fetch();
+        // Recursive reachability can get a high estimated cost even when every candidate is
+        // eligible and the recursive branch is skipped. Avoid compiling that unused plan.
+        return dsl.transactionResult(transaction -> {
+            DSLContext tx = DSL.using(transaction);
+            tx.select(setLocal("jit", "off")).fetch();
+            return tx.resultQuery("WITH matching AS MATERIALIZED ({0}), totals AS ({1}), page AS ({2}) {3}",
+                    matching, tx.select(DSL.count().as("value")).from(matchingRows), pageIds, rows).fetch();
+        });
     }
 
     /**
@@ -197,6 +259,36 @@ public final class JooqSupport {
 
     /** For a broad per-member facet, reuse the rows of the one ontology that contains all seeds. */
     public static Table<?> treeReachability(Condition members, boolean perMember, String scopedOntology) {
+        return treeReachability(members, perMember, scopedOntology, false);
+    }
+
+    static Table<?> selectedTreeReachability(Condition members, boolean useRelationshipKinds) {
+        return treeReachability(members, false, null, useRelationshipKinds);
+    }
+
+    private static Table<?> treeReachability(Condition members, boolean perMember, String scopedOntology,
+            boolean useRelationshipKinds) {
+        var legacyKinds = DSL.sql("""
+                SELECT bool_or(NOT (coalesce(a.direct_ancestors, '{}'::text[]) = coalesce(a.hierarchical_ancestors, '{}'::text[])
+                                    OR coalesce(a.direct_ancestors, '{}'::text[]) <@ coalesce(a.hierarchical_ancestors, '{}'::text[]))) AS direct_only,
+                       bool_or(NOT (coalesce(a.direct_ancestors, '{}'::text[]) = coalesce(a.hierarchical_ancestors, '{}'::text[])
+                                    OR coalesce(a.hierarchical_ancestors, '{}'::text[]) <@ coalesce(a.direct_ancestors, '{}'::text[]))) AS hierarchical_only
+                FROM ols_entities a WHERE a.ontology_id = o.ontology_id
+                """);
+        // Check the dependency and validity in the same snapshot as the traversal. A missing
+        // row (including after in-place edits) takes the original classification path.
+        var mixedOntologies = useRelationshipKinds ? DSL.sql("""
+                WHERE COALESCE((
+                    SELECT k.is_mixed FROM ols_tree_relationship_kinds k
+                    WHERE k.ontology_id = o.ontology_id AND {0}
+                      AND EXISTS (SELECT 1 FROM ols_tree_relationship_kinds_validity)
+                ), (
+                    SELECT kinds.direct_only AND kinds.hierarchical_only FROM ({1}) kinds
+                ))
+                """, ACTIVE_TREE_RELATIONSHIP_KINDS, legacyKinds) : DSL.sql("""
+                CROSS JOIN LATERAL ({0}) kinds
+                WHERE kinds.direct_only AND kinds.hierarchical_only
+                """, legacyKinds);
         var scopedNodes = scopedOntology == null ? DSL.sql("") : DSL.sql("""
                 scoped_nodes AS MATERIALIZED (
                     SELECT ontology_id, iri, direct_ancestors, hierarchical_ancestors
@@ -210,14 +302,7 @@ public final class JooqSupport {
                 ), mixed_ontologies AS MATERIALIZED (
                     SELECT o.ontology_id
                     FROM (SELECT DISTINCT ontology_id FROM members) o
-                    CROSS JOIN LATERAL (
-                        SELECT bool_or(NOT (coalesce(a.direct_ancestors, '{}'::text[]) = coalesce(a.hierarchical_ancestors, '{}'::text[])
-                                            OR coalesce(a.direct_ancestors, '{}'::text[]) <@ coalesce(a.hierarchical_ancestors, '{}'::text[]))) AS direct_only,
-                               bool_or(NOT (coalesce(a.direct_ancestors, '{}'::text[]) = coalesce(a.hierarchical_ancestors, '{}'::text[])
-                                            OR coalesce(a.hierarchical_ancestors, '{}'::text[]) <@ coalesce(a.direct_ancestors, '{}'::text[]))) AS hierarchical_only
-                        FROM ols_entities a WHERE a.ontology_id = o.ontology_id
-                    ) kinds
-                    WHERE kinds.direct_only AND kinds.hierarchical_only
+                    {6}
                 ), {4} tree_reach(member_id, member_iri, ontology_id, iri) AS (
                     SELECT {0}, {1}, m.ontology_id,
                            unnest(ARRAY[m.iri] || CASE WHEN m.direct_ancestors = m.hierarchical_ancestors
@@ -243,7 +328,7 @@ public final class JooqSupport {
                 """, perMember ? field("m", "id", String.class) : DSL.inline((String) null),
                 perMember ? field("m", "iri", String.class) : DSL.inline((String) null), members,
                 DSL.sql(perMember ? "" : "DISTINCT"), scopedNodes,
-                DSL.sql(scopedOntology == null ? "ols_entities" : "scoped_nodes"));
+                DSL.sql(scopedOntology == null ? "ols_entities" : "scoped_nodes"), mixedOntologies);
     }
 
     public static Field<String> castAsText(Field<?> field) {

@@ -8,7 +8,11 @@ WAL disabled for maximum bulk-load speed.  COPY FREEZE is used so that rows
 are pre-frozen and skip future VACUUM passes.
 
 Usage:
-    python load_into_postgres.py <output_dir> <datadir> [--parallel-workers N] [--filter-property <name> ...] [--artifacts-dir <path>] [parquet_file ...]
+    python load_into_postgres.py <output_dir> <datadir> [--recursive] [--port N] [--listen-addresses 127.0.0.1] [--parallel-workers N] [--filter-property <name> ...] [--artifacts-dir <path>] [parquet_file ...]
+
+Binary COPY files are discovered directly in datadir by default. Pass --recursive
+to include nested testcase output. The default port is 5432 and default listen
+address is '*', preserving the container workflow.
 """
 
 import os
@@ -155,7 +159,10 @@ def build_runtime_user_env(base_env: dict[str, str], work_dir: Path) -> dict[str
 
 def generate_schema(script_dir: Path, extra_args: list[str]) -> dict[str, str]:
     """Run create_postgres_schema.py and return a dict of section_name -> SQL."""
-    cmd = [sys.executable, str(script_dir / "create_postgres_schema.py"), "--with-tree-ancestor-counts"] + extra_args
+    cmd = [
+        sys.executable, str(script_dir / "create_postgres_schema.py"),
+        "--with-tree-ancestor-counts", "--with-tree-relationship-kinds", *extra_args,
+    ]
     result = subprocess.run(cmd, capture_output=True, text=True, check=True)
 
     sections: dict[str, str] = {}
@@ -320,7 +327,7 @@ def upload_artifacts(artifacts_path: Path, sections: dict, env: dict) -> None:
 def main():
     if len(sys.argv) < 3:
         print(
-            f"Usage: {sys.argv[0]} <output_dir> <datadir> [--filter-property <name> ...] [parquet_file ...]",
+            f"Usage: {sys.argv[0]} <output_dir> <datadir> [--recursive] [--port N] [--listen-addresses 127.0.0.1] [--filter-property <name> ...] [parquet_file ...]",
             file=sys.stderr,
         )
         sys.exit(1)
@@ -335,10 +342,26 @@ def main():
     parallel_workers = 0
     maintenance_work_mem = ""
     artifacts_dir = ""
+    pg_port = "5432"
+    listen_addresses = "*"
+    recursive = False
     args_rest = sys.argv[3:]
     i = 0
     while i < len(args_rest):
-        if args_rest[i] == "--parallel-workers" and i + 1 < len(args_rest):
+        if args_rest[i] == "--recursive":
+            recursive = True
+            i += 1
+        elif args_rest[i] == "--port" and i + 1 < len(args_rest):
+            pg_port = str(int(args_rest[i + 1]))
+            if not 1 <= int(pg_port) <= 65535:
+                sys.exit("ERROR: --port must be between 1 and 65535")
+            i += 2
+        elif args_rest[i] == "--listen-addresses" and i + 1 < len(args_rest):
+            listen_addresses = args_rest[i + 1]
+            if listen_addresses not in ("*", "127.0.0.1", "localhost"):
+                sys.exit("ERROR: --listen-addresses must be *, 127.0.0.1, or localhost")
+            i += 2
+        elif args_rest[i] == "--parallel-workers" and i + 1 < len(args_rest):
             parallel_workers = int(args_rest[i + 1])
             i += 2
         elif args_rest[i] == "--maintenance-work-mem" and i + 1 < len(args_rest):
@@ -361,7 +384,6 @@ def main():
     print(f"Using PostgreSQL binaries from {pgbin}")
 
     pg_data = output_dir / "data"
-    pg_port = "5432"
     pg_user = "postgres"
     pg_db = "ols4"
 
@@ -396,7 +418,7 @@ def main():
     # Configure for bulk import
     with open(pg_data / "postgresql.conf", "a") as f:
         f.write(f"""
-listen_addresses = '*'
+listen_addresses = '{listen_addresses}'
 port = {pg_port}
 unix_socket_directories = '/tmp'
 max_connections = 10
@@ -444,9 +466,10 @@ checkpoint_completion_target = 0.9
         run_psql(sections["extensions"], "extensions", env=pg_env)
 
         # --- Discover pgbin files ---
-        entity_files = sorted(f for f in datadir.glob("*_entities.pgbin") if f.stat().st_size > 0)
-        emb_files = sorted(f for f in datadir.glob("*_embedding_nodes.pgbin") if f.stat().st_size > 0)
-        suggest_files = sorted(f for f in datadir.glob("*_autosuggest.pgbin") if f.stat().st_size > 0)
+        find_files = datadir.rglob if recursive else datadir.glob
+        entity_files = sorted(f for f in find_files("*_entities.pgbin") if f.stat().st_size > 0)
+        emb_files = sorted(f for f in find_files("*_embedding_nodes.pgbin") if f.stat().st_size > 0)
+        suggest_files = sorted(f for f in find_files("*_autosuggest.pgbin") if f.stat().st_size > 0)
 
         # --- Build column lists ---
         entity_cols = list(BASE_ENTITY_COLS)
@@ -507,6 +530,9 @@ checkpoint_completion_target = 0.9
         # --- Post-load (ANALYZE) ---
         print("=== Post-load updates ===")
         run_psql(sections["post_load"], "post_load", env=pg_env)
+
+        print("=== Materializing tree relationship kinds ===")
+        run_psql(sections["tree_relationship_kinds"], "tree_relationship_kinds", env=pg_env)
 
         print("=== Materializing tree ancestor counts ===")
         t_counts = time.monotonic()
