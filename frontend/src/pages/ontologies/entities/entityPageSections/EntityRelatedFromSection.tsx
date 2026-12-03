@@ -6,6 +6,7 @@ import Class from "../../../../model/Class";
 import Entity from "../../../../model/Entity";
 import LinkedEntities from "../../../../model/LinkedEntities";
 import Property from "../../../../model/Property";
+import PropertyDefinitionLinks from "./PropertyDefinitionLinks";
 
 export default function EntityRelatedFromSection({
   entity,
@@ -92,6 +93,15 @@ export default function EntityRelatedFromSection({
           <div key={propertyIri + randomString()}>
             <div className="mb-2">
               <i>{propertyLabel}</i>
+              <PropertyDefinitionLinks
+                property={
+                  firstEntityLinkedEntities?.get(propertyIri)?.definedBy?.length
+                    ? firstEntityLinkedEntities.get(propertyIri)
+                    : linkedEntities.get(propertyIri)
+                }
+                iri={propertyIri}
+                label={propertyLabel}
+              />
             </div>
             <PropertyValuesList
               values={entities}
