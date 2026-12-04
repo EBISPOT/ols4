@@ -241,6 +241,15 @@ public class OlsSearchQuery {
         return treeContext || (subsetTree != null && !subsetTree.isEmpty());
     }
 
+    boolean usesDefaultPrefixSearch() {
+        return searchText != null && !searchText.isBlank() && !exactMatch
+                && usesDefaultSearchFields() && !isIriQuery(searchText);
+    }
+
+    boolean facetOmitsFilter(String facetField) {
+        return filters.stream().anyMatch(filter -> filter.field.equals(facetField));
+    }
+
     String singleOntology() {
         var scope = filters.stream().filter(f -> f.field.equals("ontologyId")).toList();
         if (scope.size() != 1 || scope.get(0).values.size() != 1) {

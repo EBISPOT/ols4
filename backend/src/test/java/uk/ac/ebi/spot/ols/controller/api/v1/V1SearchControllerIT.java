@@ -16,6 +16,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import uk.ac.ebi.spot.ols.controller.api.exception.GlobalExceptionHandler;
 import uk.ac.ebi.spot.ols.testsupport.PostgresIntegrationTestSupport;
 
+import static org.hamcrest.Matchers.contains;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -67,6 +68,28 @@ class V1SearchControllerIT {
                 .andExpect(jsonPath("$.response.docs[0].label").value("Liver disease"))
                 .andExpect(jsonPath("$.facet_counts.facet_fields.ontologyId[0]").value("efo"))
                 .andExpect(jsonPath("$.facet_counts.facet_fields.ontologyId[1]").value("3"));
+    }
+
+    @Test
+    void returnsOntologyBucketsEvenWhenTheRequestedOntologyHasNoMatches() throws Exception {
+        mockMvc.perform(get("/api/search").param("q", "live").param("ontology", "missing"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.response.numFound").value(0))
+                .andExpect(jsonPath("$.response.docs.length()").value(0))
+                .andExpect(jsonPath("$.facet_counts.facet_fields.ontologyId", contains("efo", "4")))
+                .andExpect(jsonPath("$.facet_counts.facet_fields.type").isEmpty())
+                .andExpect(jsonPath("$.facet_counts.facet_fields.isObsolete").isEmpty());
+    }
+
+    @Test
+    void keepsTotalAndFacetExclusionsOnAnEmptyPage() throws Exception {
+        mockMvc.perform(get("/api/search").param("q", "liver").param("ontology", "efo")
+                        .param("type", "class").param("start", "10"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.response.numFound").value(3))
+                .andExpect(jsonPath("$.response.docs.length()").value(0))
+                .andExpect(jsonPath("$.facet_counts.facet_fields.type", contains("class", "3", "individual", "1")))
+                .andExpect(jsonPath("$.facet_counts.facet_fields.isObsolete", contains("false", "3", "true", "2")));
     }
 
     @ParameterizedTest

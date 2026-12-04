@@ -493,6 +493,10 @@ public class OlsSearchClient {
         try (Connection conn = postgresClient.getConnection()) {
             DSLContext dsl = postgresClient.dsl(conn);
             Condition where = query.buildCondition(getAvailableFilterColumns());
+            if (rows > 0 && query.usesDefaultPrefixSearch() && !query.hasTreeReachability()
+                    && !query.facetFields.isEmpty()) {
+                return searchRawPrefix(dsl, query, where, start, rows, collapseByIri);
+            }
             List<SortField<?>> orderBy = query.buildOrderBy();
 
             long count;
@@ -528,6 +532,98 @@ public class OlsSearchClient {
         } catch (SQLException e) {
             throw new RuntimeException("Raw search query failed", e);
         }
+    }
+
+    /**
+     * Materialize the narrow, fully filtered hit set for the page, total and facets that use it.
+     * Facets omitting a filter still query their own scope, so the planner can use the original
+     * filter indexes and never has to materialize a wider set just to answer the main search.
+     */
+    private RawSearchResult searchRawPrefix(DSLContext dsl, OlsSearchQuery query, Condition where,
+            int start, int rows, boolean collapseByIri) throws SQLException {
+        Field<Double> score = field("search_score", Double.class);
+        Field<Boolean> defining = field("is_defining_ontology", Boolean.class);
+        Set<Field<?>> matchFields = new LinkedHashSet<>(List.of(ENTITY_ID, query.buildRankExpression(null).as(score)));
+        if (collapseByIri) {
+            matchFields.add(ENTITY_IRI);
+            matchFields.add(defining);
+        }
+
+        var matchingName = DSL.name("search_matches");
+        Table<?> matchingRows = DSL.table(matchingName);
+        Map<String, Field<?>> sharedFacets = new LinkedHashMap<>();
+        for (String facet : query.facetFields) {
+            if (!OlsSearchQuery.isKnownColumn(facet)
+                    || OlsSearchQuery.resolveColumnType(facet) == OlsSearchQuery.ColumnType.TEXT_ARRAY
+                    || query.facetOmitsFilter(facet)) {
+                continue;
+            }
+            Field<?> column = buildFacetField(null, facet);
+            matchFields.add(column);
+            sharedFacets.put(facet, column);
+        }
+
+        var with = dsl.with(matchingName.asMaterialized(dsl.select(matchFields).from(OLS_ENTITIES).where(where)));
+        Table<?> hits = matchingRows;
+        if (collapseByIri) {
+            var heads = DSL.name("search_group_heads").asMaterialized(
+                    dsl.select(ENTITY_ID, score).distinctOn(ENTITY_IRI).from(matchingRows)
+                            .orderBy(ENTITY_IRI.asc(), defining.desc(), score.desc(), ENTITY_ID.asc()));
+            with = with.with(heads);
+            hits = DSL.table(heads.getQualifiedName());
+        }
+
+        var page = dsl.select(ENTITY_ID, score).from(hits).orderBy(score.desc(), ENTITY_ID.asc())
+                .offset(start).limit(rows).asTable("p");
+        Field<String> pageId = field("p", "id", String.class);
+        Field<Double> pageScore = field("p", score.getName(), Double.class);
+
+        Field<String> facetName = field("facet_name", String.class);
+        Field<String> facetKey = field("facet_key", String.class);
+        Field<Long> count = field("result_count", Long.class);
+        Field<String> documentId = field("document_id", String.class);
+        Field<Double> documentScore = field("document_score", Double.class);
+        Field<String> noText = DSL.castNull(String.class);
+        Field<byte[]> noDocument = DSL.castNull(byte[].class);
+        Field<Double> noScore = DSL.castNull(Double.class);
+
+        // Return one total row even if the page is empty. Keep documents in separate binary rows
+        // and use the facet name to identify the bucket rows.
+        var result = with.select(noText.as(facetName), noText.as(facetKey), DSL.count().cast(Long.class).as(count),
+                        noDocument.as(ENTITY_JSON), noText.as(documentId), noScore.as(documentScore))
+                .from(hits)
+                .unionAll(dsl.select(noText, noText, DSL.castNull(Long.class), field("e", "_json", byte[].class),
+                                pageId, pageScore)
+                        .from(page).join(OLS_ENTITIES.as("e")).on(field("e", "id", String.class).eq(pageId)));
+        Map<String, Map<String, Long>> facets = new LinkedHashMap<>();
+        for (String facet : query.facetFields) {
+            facets.put(facet, new LinkedHashMap<>());
+        }
+        for (var facet : sharedFacets.entrySet()) {
+            Field<?> column = facet.getValue();
+            result = result.unionAll(dsl.select(DSL.inline(facet.getKey()), buildFacetKeyField(null, facet.getKey()),
+                            DSL.count().cast(Long.class), noDocument, noText, noScore)
+                    .from(matchingRows).where(column.isNotNull()).groupBy(column));
+        }
+
+        List<String> jsonStrings = new ArrayList<>();
+        long total = 0;
+        for (var record : result.orderBy(facetName.asc(), documentScore.desc(), documentId.asc(), count.desc()).fetch()) {
+            String facet = record.get(facetName);
+            if (facet != null) {
+                facets.get(facet).put(record.get(facetKey), record.get(count));
+            } else if (record.get(documentId) != null) {
+                jsonStrings.add(PostgresClient.decompressJson(record.get(ENTITY_JSON)));
+            } else {
+                total = record.get(count);
+            }
+        }
+        for (String facet : query.facetFields) {
+            if (!sharedFacets.containsKey(facet)) {
+                facets.put(facet, executeFacetQuery(dsl, facet, query));
+            }
+        }
+        return new RawSearchResult(jsonStrings, total, facets);
     }
 
     /**
