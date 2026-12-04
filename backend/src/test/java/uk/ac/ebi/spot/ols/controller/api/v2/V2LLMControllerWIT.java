@@ -31,6 +31,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -104,8 +105,23 @@ class V2LLMControllerWIT {
                 .andExpect(jsonPath("$.length()").value(2))
                 .andExpect(jsonPath("$[0].model").value("model-a"))
                 .andExpect(jsonPath("$[0].can_embed").value(true))
+                .andExpect(jsonPath("$[0].is_default").value(false))
                 .andExpect(jsonPath("$[1].model").value("model-b"))
-                .andExpect(jsonPath("$[1].can_embed").value(false));
+                .andExpect(jsonPath("$[1].can_embed").value(false))
+                .andExpect(jsonPath("$[1].is_default").value(false));
+    }
+
+    @Test
+    void llmModelsMarksTheDefaultModelWhenThisOlsHasIt() throws Exception {
+        when(embeddingServiceClient.getAvailableModels()).thenReturn(List.of());
+        when(postgresClient.getEmbeddingModels()).thenReturn(List.of("model-b", "harrier-oss-v1-27b_pca512"));
+
+        mockMvc.perform(get("/api/v2/llm_models"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].model").value("harrier-oss-v1-27b_pca512"))
+                .andExpect(jsonPath("$[0].is_default").value(true))
+                .andExpect(jsonPath("$[1].model").value("model-b"))
+                .andExpect(jsonPath("$[1].is_default").value(false));
     }
 
     @Test
@@ -276,6 +292,7 @@ class V2LLMControllerWIT {
                 .andExpect(jsonPath("$.elements[0].iri").value(CLASS_IRI));
 
         verify(embeddingServiceClient).embedText("test_model", "liver");
+        verify(postgresClient, never()).getEmbeddingModels();
         verify(postgresClient).searchByVector(
                 eq("OntologyEntity"), eq(List.of(1.0, 0.0)), any(), eq("test_model"), eq(true));
         verify(postgresClient, never()).searchByVectorInOntology(
@@ -307,9 +324,49 @@ class V2LLMControllerWIT {
     }
 
     @Test
-    void entitiesSearchRequiresModel() throws Exception {
+    void entitiesSearchUsesTheDefaultModelWhenNoneIsGiven() throws Exception {
+        when(postgresClient.getEmbeddingModels()).thenReturn(List.of("harrier-oss-v1-27b_pca512", "test_model"));
+        when(embeddingServiceClient.embedText(any(), any())).thenReturn(new float[] {1.0f});
+        when(postgresClient.searchByVector(any(), any(), any(), any(), anyBoolean()))
+                .thenReturn(classPage());
+
         mockMvc.perform(get("/api/v2/entities/llm_search").param("q", "liver"))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isOk());
+
+        verify(embeddingServiceClient).embedText("harrier-oss-v1-27b_pca512", "liver");
+        verify(postgresClient).searchByVector(
+                eq("OntologyEntity"), eq(List.of(1.0)), any(), eq("harrier-oss-v1-27b_pca512"), eq(true));
+    }
+
+    @Test
+    void entitiesSearchUsesTheDefaultModelForTheOntologyScopedQueryToo() throws Exception {
+        when(postgresClient.getEmbeddingModels()).thenReturn(List.of("harrier-oss-v1-27b_pca512", "test_model"));
+        when(embeddingServiceClient.embedText(any(), any())).thenReturn(new float[] {1.0f});
+        when(postgresClient.searchByVectorInOntology(
+                any(), any(), any(), any(), any(), anyBoolean(), anyBoolean()))
+                .thenReturn(classPage());
+
+        mockMvc.perform(get("/api/v2/entities/llm_search")
+                        .param("q", "liver")
+                        .param("ontologyId", "efo"))
+                .andExpect(status().isOk());
+
+        verify(embeddingServiceClient).embedText("harrier-oss-v1-27b_pca512", "liver");
+        verify(postgresClient).searchByVectorInOntology(
+                eq("OntologyEntity"), eq(List.of(1.0)), any(), eq("harrier-oss-v1-27b_pca512"), eq("efo"), eq(true), eq(true));
+    }
+
+    @Test
+    void entitiesSearchTreatsAnEmptyModelAsNoneGiven() throws Exception {
+        when(postgresClient.getEmbeddingModels()).thenReturn(List.of("harrier-oss-v1-27b_pca512", "test_model"));
+        when(embeddingServiceClient.embedText(any(), any())).thenReturn(new float[] {1.0f});
+        when(postgresClient.searchByVector(any(), any(), any(), any(), anyBoolean()))
+                .thenReturn(classPage());
+
+        mockMvc.perform(get("/api/v2/entities/llm_search").param("q", "liver").param("model", ""))
+                .andExpect(status().isOk());
+
+        verify(embeddingServiceClient).embedText("harrier-oss-v1-27b_pca512", "liver");
     }
 
     // ------------------------------------------------------------------
@@ -340,9 +397,18 @@ class V2LLMControllerWIT {
     }
 
     @Test
-    void classesSearchRequiresModel() throws Exception {
+    void classesSearchUsesTheDefaultModelWhenNoneIsGiven() throws Exception {
+        when(postgresClient.getEmbeddingModels()).thenReturn(List.of("harrier-oss-v1-27b_pca512", "test_model"));
+        when(embeddingServiceClient.embedText(any(), any())).thenReturn(new float[] {1.0f});
+        when(classRepository.searchByVector(any(), any(), any(), any(), any(), any(), anyBoolean()))
+                .thenReturn(classPage());
+
         mockMvc.perform(get("/api/v2/classes/llm_search").param("q", "heart disease"))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isOk());
+
+        verify(embeddingServiceClient).embedText("harrier-oss-v1-27b_pca512", "heart disease");
+        verify(classRepository).searchByVector(
+                eq("harrier-oss-v1-27b_pca512"), eq(new float[] {1.0f}), any(), eq("en"), isNull(), any(), eq(true));
     }
 
     // ------------------------------------------------------------------
@@ -374,9 +440,19 @@ class V2LLMControllerWIT {
     }
 
     @Test
-    void ontologyClassesSearchRequiresModel() throws Exception {
+    void ontologyClassesSearchUsesTheDefaultModelWhenNoneIsGiven() throws Exception {
+        when(postgresClient.getEmbeddingModels()).thenReturn(List.of("harrier-oss-v1-27b_pca512", "test_model"));
+        when(embeddingServiceClient.embedText(any(), any())).thenReturn(new float[] {1.0f});
+        when(classRepository.searchByVectorInOntology(
+                any(), any(), any(), any(), any(), anyBoolean(), any(), anyBoolean()))
+                .thenReturn(classPage());
+
         mockMvc.perform(get("/api/v2/ontologies/efo/classes/llm_search").param("q", "heart disease"))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isOk());
+
+        verify(embeddingServiceClient).embedText("harrier-oss-v1-27b_pca512", "heart disease");
+        verify(classRepository).searchByVectorInOntology(
+                eq("efo"), eq("harrier-oss-v1-27b_pca512"), eq(new float[] {1.0f}), any(), eq("en"), eq(false), any(), eq(true));
     }
 
     // ------------------------------------------------------------------
@@ -537,9 +613,18 @@ class V2LLMControllerWIT {
     }
 
     @Test
-    void propertiesSearchRequiresModel() throws Exception {
+    void propertiesSearchUsesTheDefaultModelWhenNoneIsGiven() throws Exception {
+        when(postgresClient.getEmbeddingModels()).thenReturn(List.of("harrier-oss-v1-27b_pca512", "test_model"));
+        when(embeddingServiceClient.embedText(any(), any())).thenReturn(new float[] {1.0f});
+        when(postgresClient.searchByVector(any(), any(), any(), any(), anyBoolean()))
+                .thenReturn(propertyPage());
+
         mockMvc.perform(get("/api/v2/properties/llm_search").param("q", "part of"))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isOk());
+
+        verify(embeddingServiceClient).embedText("harrier-oss-v1-27b_pca512", "part of");
+        verify(postgresClient).searchByVector(
+                eq("OntologyProperty"), eq(List.of(1.0)), any(), eq("harrier-oss-v1-27b_pca512"), eq(true));
     }
 
     // ------------------------------------------------------------------
@@ -586,9 +671,18 @@ class V2LLMControllerWIT {
     }
 
     @Test
-    void individualsSearchRequiresModel() throws Exception {
+    void individualsSearchUsesTheDefaultModelWhenNoneIsGiven() throws Exception {
+        when(postgresClient.getEmbeddingModels()).thenReturn(List.of("harrier-oss-v1-27b_pca512", "test_model"));
+        when(embeddingServiceClient.embedText(any(), any())).thenReturn(new float[] {1.0f});
+        when(postgresClient.searchByVector(any(), any(), any(), any(), anyBoolean()))
+                .thenReturn(classPage());
+
         mockMvc.perform(get("/api/v2/individuals/llm_search").param("q", "human"))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isOk());
+
+        verify(embeddingServiceClient).embedText("harrier-oss-v1-27b_pca512", "human");
+        verify(postgresClient).searchByVector(
+                eq("OntologyIndividual"), eq(List.of(1.0)), any(), eq("harrier-oss-v1-27b_pca512"), eq(true));
     }
 
     // ------------------------------------------------------------------
@@ -631,6 +725,50 @@ class V2LLMControllerWIT {
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.status").value(404))
                 .andExpect(jsonPath("$.message").value("entity not found"));
+    }
+
+    // ------------------------------------------------------------------
+    // Cross-route: no model given, and no default to use in its place. The default is a setting of
+    // the deployment, and only counts if this OLS has embeddings for it.
+    // ------------------------------------------------------------------
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "/api/v2/entities/llm_search",
+            "/api/v2/classes/llm_search",
+            "/api/v2/ontologies/efo/classes/llm_search",
+            "/api/v2/properties/llm_search",
+            "/api/v2/individuals/llm_search"
+    })
+    void refusesATextSearchThatNamesNoModelWhenThisOlsHasNoEmbeddings(String uri) throws Exception {
+        when(postgresClient.getEmbeddingModels()).thenReturn(List.of());
+
+        mockMvc.perform(get(uri).param("q", "liver"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(
+                        "No embedding model was given, and this OLS has no embeddings"));
+
+        verify(embeddingServiceClient, never()).embedText(any(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "/api/v2/entities/llm_search",
+            "/api/v2/classes/llm_search",
+            "/api/v2/ontologies/efo/classes/llm_search",
+            "/api/v2/properties/llm_search",
+            "/api/v2/individuals/llm_search"
+    })
+    void refusesATextSearchThatNamesNoModelWhenThisOlsLacksTheDefaultModel(String uri) throws Exception {
+        when(postgresClient.getEmbeddingModels()).thenReturn(List.of("model-b", "model-a"));
+
+        mockMvc.perform(get(uri).param("q", "liver"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(
+                        "No embedding model was given, and this OLS has no default embedding model. "
+                                + "It has embeddings for: model-a, model-b"));
+
+        verify(embeddingServiceClient, never()).embedText(any(), any());
     }
 
     // ------------------------------------------------------------------

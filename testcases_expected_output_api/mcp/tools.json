@@ -160,7 +160,7 @@
       "name": "getChildren"
     },
     {
-      "description": "List available embedding models for LLM-based semantic search. Call this first to discover which models can be used with llmSearch and llmSearchClasses. Returns models with their names and whether they support live embedding.",
+      "description": "List available embedding models for LLM-based semantic search. The search tools use this server's default model when no model is given; call this to discover which other models can be used with searchWithEmbeddingModel and searchClassesWithEmbeddingModel. Returns models with their names, whether they support live embedding (can_embed) and which one is the default (is_default; none if this server has no default).",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {},
@@ -206,7 +206,7 @@
       "name": "search"
     },
     {
-      "description": "Search OLS entities using semantic/embedding-based similarity. Uses vector embeddings to find semantically similar entities, which can find related concepts even when exact terms don't match. IMPORTANT: Call listEmbeddingModels first - only models with can_embed=true can be used for text search.",
+      "description": "Search OLS entities using semantic/embedding-based similarity. Uses vector embeddings to find semantically similar entities, which can find related concepts even when exact terms don't match. Uses this server's default embedding model unless another is given. To use another, call listEmbeddingModels first - only models with can_embed=true can be used for text search.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -215,7 +215,7 @@
             "type": "boolean"
           },
           "model": {
-            "description": "The embedding model to use. Must have can_embed=true from listEmbeddingModels.",
+            "description": "The embedding model to use. Defaults to this server's default embedding model: the one listEmbeddingModels marks is_default. Any other model must have can_embed=true from listEmbeddingModels.",
             "type": "string"
           },
           "ontologyId": {
@@ -234,7 +234,6 @@
           }
         },
         "required": [
-          "model",
           "query"
         ],
         "type": "object"
@@ -274,7 +273,7 @@
       "name": "searchClasses"
     },
     {
-      "description": "Search classes using semantic/embedding-based similarity. Uses vector embeddings to find semantically similar classes, which can find related concepts even when exact terms don't match. IMPORTANT: Call listEmbeddingModels first - only models with can_embed=true can be used for text search.",
+      "description": "Search classes using semantic/embedding-based similarity. Uses vector embeddings to find semantically similar classes, which can find related concepts even when exact terms don't match. Uses this server's default embedding model unless another is given. To use another, call listEmbeddingModels first - only models with can_embed=true can be used for text search.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -286,7 +285,7 @@
             "type": "string"
           },
           "model": {
-            "description": "The embedding model to use. Must have can_embed=true from listEmbeddingModels.",
+            "description": "The embedding model to use. Defaults to this server's default embedding model: the one listEmbeddingModels marks is_default. Any other model must have can_embed=true from listEmbeddingModels.",
             "type": "string"
           },
           "ontologyId": {
@@ -305,7 +304,6 @@
           }
         },
         "required": [
-          "model",
           "query"
         ],
         "type": "object"
