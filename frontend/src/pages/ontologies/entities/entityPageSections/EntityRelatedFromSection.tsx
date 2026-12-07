@@ -6,6 +6,7 @@ import Class from "../../../../model/Class";
 import Entity from "../../../../model/Entity";
 import LinkedEntities from "../../../../model/LinkedEntities";
 import Property from "../../../../model/Property";
+import PropertyDefinitionLinks from "./PropertyDefinitionLinks";
 
 export default function EntityRelatedFromSection({
   entity,
@@ -83,8 +84,12 @@ export default function EntityRelatedFromSection({
       {Array.from(entitiesByProperty.entries()).map(([propertyIri, entities]) => {
         // Try to get property label from the first entity's linkedEntities (since all share same property)
         const firstEntityLinkedEntities = entities[0]?.getLinkedEntities();
+        const definitionLinks = entities
+          .map((relatedEntity) => relatedEntity.getLinkedEntities())
+          .find((links) => links.get(propertyIri)?.definedBy?.length) || linkedEntities;
         const propertyLabel = firstEntityLinkedEntities?.getLabelForIri(propertyIri) ||
                              linkedEntities.getLabelForIri(propertyIri) ||
+                             definitionLinks.getLabelForIri(propertyIri) ||
                              propertyIri.split('/').pop() ||
                              propertyIri;
 
@@ -92,6 +97,11 @@ export default function EntityRelatedFromSection({
           <div key={propertyIri + randomString()}>
             <div className="mb-2">
               <i>{propertyLabel}</i>
+              <PropertyDefinitionLinks
+                property={definitionLinks.get(propertyIri)}
+                iri={propertyIri}
+                label={propertyLabel}
+              />
             </div>
             <PropertyValuesList
               values={entities}

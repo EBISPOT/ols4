@@ -7,6 +7,7 @@ import Entity from "../../../../model/Entity";
 import LinkedEntities from "../../../../model/LinkedEntities";
 import Reified from "../../../../model/Reified";
 import MetadataTooltip from "./MetadataTooltip";
+import PropertyDefinitionLinks from "./PropertyDefinitionLinks";
 import addLinksToText from "./addLinksToText";
 import Link from "@mui/material/Link";
 
@@ -40,7 +41,16 @@ export default function EntityAnnotationsSection({
             <div key={title.toString().toUpperCase() + randomString()}>
               <PropertyValuesList
                 values={annotations}
-                title={title}
+                title={
+                  <>
+                    {title}
+                    <PropertyDefinitionLinks
+                      property={linkedEntities.get(annotationPredicate)}
+                      iri={annotationPredicate}
+                      label={title}
+                    />
+                  </>
+                }
                 renderValue={(annotation: Reified<any>) => (
                   <span>
                     {renderAnnotation(annotation)}

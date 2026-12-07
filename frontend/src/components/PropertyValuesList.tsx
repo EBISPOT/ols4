@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, type ReactNode } from "react";
 import { randomString } from "../app/util";
 import { Pagination } from "./Pagination";
 
@@ -8,7 +8,7 @@ interface PropertyValuesListProps<T> {
   threshold?: number;
   itemsPerPage?: number;
   searchFilter?: (value: T, searchQuery: string) => boolean;
-  title?: string;
+  title?: ReactNode;
 }
 
 export default function PropertyValuesList<T>({
