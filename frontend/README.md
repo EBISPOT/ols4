@@ -25,11 +25,25 @@ It correctly bundles React in production mode and optimizes the build for the be
 
 ## DocBot browser regression checks
 
-Run `npm run build` followed by `npm run test:docbot`. These checks use the built
-OLS frontend with controlled API and DocBot responses; no running backend is
-needed. They cover top-level configuration and conversation persistence, one or
-two cross-origin iframes, embedded navigation/reload, and opening a separate tab.
+From the frontend directory, install the development dependencies and Playwright's
+Chromium browser, then build and run the tests:
 
-As with the other browser checks, Playwright must be available. Set
-`PLAYWRIGHT_MODULE` to an external Playwright package directory if it is not
-installed locally, and optionally set `CHROMIUM_PATH` to a Chromium executable.
+```sh
+npm ci
+npx playwright install chromium
+npm run build
+npm run test:docbot
+```
+
+Playwright is a development dependency. The browser installation is needed once
+per Playwright version. On Linux, if browser system libraries are missing, use
+`npx playwright install --with-deps chromium` to install them too.
+
+These checks use the built OLS frontend with controlled API and DocBot responses;
+no running backend is needed. They cover top-level configuration and conversation
+persistence, one or two cross-origin iframes, embedded navigation/reload, and
+opening a separate tab.
+
+Optionally set `CHROMIUM_PATH` to an existing Chromium executable instead of
+downloading one. `PLAYWRIGHT_MODULE` remains available to override the local
+Playwright package with an external installation.
