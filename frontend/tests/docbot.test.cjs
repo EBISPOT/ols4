@@ -11,6 +11,17 @@ const ols = "https://ols.test";
 const host = "https://comparison.test";
 const sdk = "https://docbot-64c680.gitdocs.ebi.ac.uk";
 const backend = "https://www.ebi.ac.uk/docbot/api";
+const backendUrl = new URL(backend);
+
+function isDocbotUrl(url) {
+  return url.origin === sdk || (
+    url.origin === backendUrl.origin && (
+      url.pathname === backendUrl.pathname ||
+      url.pathname.startsWith(backendUrl.pathname + "/")
+    )
+  );
+}
+
 const termPath = "/ols4/ontologies/test/classes/TEST_1";
 const term = {
   iri: "TEST_1", ontologyId: "test", type: ["class"], label: ["Example term"],
@@ -50,7 +61,7 @@ async function setup(t) {
   const requests = [];
   const errors = [];
   context.on("request", request => {
-    if (request.url().startsWith(sdk) || request.url().startsWith(backend)) {
+    if (isDocbotUrl(new URL(request.url()))) {
       requests.push({ url: request.url(), frame: request.frame() });
     }
   });
@@ -62,7 +73,7 @@ async function setup(t) {
         headers: { "access-control-allow-origin": "*" } });
     }
     if (url.origin === sdk) return route.fulfill({ contentType: "text/css", body: "" });
-    if (url.href.startsWith(backend)) return route.fulfill({ json: {},
+    if (isDocbotUrl(url)) return route.fulfill({ json: {},
       headers: { "access-control-allow-origin": "*" } });
     if (url.origin === host) {
       const count = Number(url.searchParams.get("frames"));
@@ -120,6 +131,18 @@ async function assertWidget(frame) {
     selector: el.getAttribute("enableselector"), outsideReact: !document.querySelector("#root").contains(el),
   })), { team: "ontology_tools", backend, selector: "false", outsideReact: true });
 }
+
+test("DocBot URL matching requires exact origins and backend path boundaries", () => {
+  for (const url of [sdk + "/Chatbot-Modal.web.js", sdk + "/dist/Chatbot-Modal.css",
+    backend, backend + "?team=ontology_tools", backend + "/session"]) {
+    assert.equal(isDocbotUrl(new URL(url)), true, url);
+  }
+  for (const url of [sdk + ".example.com/widget.js", sdk + "@example.com/widget.js",
+    "https://www.ebi.ac.uk.example.com/docbot/api/session", backend + "-other/session",
+    "https://www.ebi.ac.uk/other/api", "http://www.ebi.ac.uk/docbot/api/session"]) {
+    assert.equal(isDocbotUrl(new URL(url)), false, url);
+  }
+});
 
 test("top-level OLS retains one configured DocBot and conversation across React navigation", async t => {
   const { context, requests, errors } = await setup(t);
