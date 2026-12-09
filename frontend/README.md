@@ -22,3 +22,14 @@ You will also see any lint errors in the console.
 
 This builds the app for production to the `build` folder.
 It correctly bundles React in production mode and optimizes the build for the best performance.
+
+## DocBot browser regression checks
+
+Run `npm run build` followed by `npm run test:docbot`. These checks use the built
+OLS frontend with controlled API and DocBot responses; no running backend is
+needed. They cover top-level configuration and conversation persistence, one or
+two cross-origin iframes, embedded navigation/reload, and opening a separate tab.
+
+As with the other browser checks, Playwright must be available. Set
+`PLAYWRIGHT_MODULE` to an external Playwright package directory if it is not
+installed locally, and optionally set `CHROMIUM_PATH` to a Chromium executable.
