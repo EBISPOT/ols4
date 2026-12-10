@@ -24,8 +24,16 @@ public class V2StatisticsController {
     @Autowired
     OlsSearchClient searchClient;
 
+    // Kept for the life of the pod: the statistics only change with a dataload, and every
+    // dataload is followed by a pod restart.
+    private volatile V2Statistics cachedStatistics;
+
     @RequestMapping(produces = {MediaType.APPLICATION_JSON_VALUE, MediaTypes.HAL_JSON_VALUE}, method = RequestMethod.GET)
     public HttpEntity<V2Statistics> getStatistics() throws ResourceNotFoundException, IOException {
+
+        if (cachedStatistics != null) {
+            return new ResponseEntity<>(cachedStatistics, HttpStatus.OK);
+        }
 
         String lastModified = searchClient.getLastModified();
 
@@ -37,6 +45,11 @@ public class V2StatisticsController {
         stats.numberOfClasses = counts.getOrDefault("class", 0L).intValue();
         stats.numberOfIndividuals = counts.getOrDefault("individual", 0L).intValue();
         stats.numberOfProperties = counts.getOrDefault("property", 0L).intValue();
+
+        // An incomplete answer is served but not kept, or it would stay until the next restart.
+        if (lastModified != null && !counts.isEmpty()) {
+            cachedStatistics = stats;
+        }
 
         return new ResponseEntity<>( stats, HttpStatus.OK);
     }
