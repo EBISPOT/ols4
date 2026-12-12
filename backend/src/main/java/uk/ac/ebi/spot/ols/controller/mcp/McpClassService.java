@@ -9,9 +9,11 @@ import java.util.List;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 
+import uk.ac.ebi.spot.ols.config.EmbeddingDefaults;
 import uk.ac.ebi.spot.ols.model.mcp.McpClass;
 import uk.ac.ebi.spot.ols.model.mcp.McpPage;
 import uk.ac.ebi.spot.ols.repository.ClassRepository;
@@ -34,6 +36,9 @@ public class McpClassService {
     
     @Autowired
     OlsPostgresClient postgresClient;
+
+    @Value(EmbeddingDefaults.DEFAULT_MODEL_PROPERTY)
+    String defaultEmbeddingModel = EmbeddingDefaults.DEFAULT_MODEL;
 
     @Tool(description = "Search all classes in OLS for a query string")
     McpPage<McpClass> searchClasses(
@@ -189,10 +194,10 @@ public class McpClassService {
         );
     }
 
-    @Tool(description = "Search classes using semantic/embedding-based similarity. Uses vector embeddings to find semantically similar classes, which can find related concepts even when exact terms don't match. IMPORTANT: Call listEmbeddingModels first - only models with can_embed=true can be used for text search.")
+    @Tool(description = "Search classes using semantic/embedding-based similarity. Uses vector embeddings to find semantically similar classes, which can find related concepts even when exact terms don't match. Uses this server's default embedding model unless another is given. To use another, call listEmbeddingModels first - only models with can_embed=true can be used for text search.")
     McpPage<McpClass> searchClassesWithEmbeddingModel(
         @ToolParam(description = "The natural language query to search for semantically similar classes") String query,
-        @ToolParam(description = "The embedding model to use. Must have can_embed=true from listEmbeddingModels.") String model,
+        @ToolParam(required=false, description = "The embedding model to use. Defaults to this server's default embedding model: the one listEmbeddingModels marks is_default. Any other model must have can_embed=true from listEmbeddingModels.") String model,
         @ToolParam(required=false, description = "Optional ontology ID to filter results") String ontologyId,
         @ToolParam(required=false, description = "If true (default), include curated text-to-term mapping embeddings in the search. If false, only search label embeddings.") Boolean includeCurations,
         @ToolParam(required=false) Integer pageNum,
@@ -210,8 +215,10 @@ public class McpClassService {
         outputOpts.resolveReferences = true;
         outputOpts.manchesterSyntax = true;
 
+        final String effectiveModel = EmbeddingDefaults.resolve(model, defaultEmbeddingModel, () -> postgresClient.getEmbeddingModels());
+
         // Embed the query text using the embedding service
-        float[] vectorArray = embeddingServiceClient.embedText(model, query);
+        float[] vectorArray = embeddingServiceClient.embedText(effectiveModel, query);
         
         // Convert float[] to List<Double> for Postgres
         List<Double> vectorList = new java.util.ArrayList<>(vectorArray.length);
@@ -223,9 +230,9 @@ public class McpClassService {
         org.springframework.data.domain.Page<com.google.gson.JsonElement> results;
         boolean curations = includeCurations == null || includeCurations;
         if (ontologyId != null && !ontologyId.isEmpty()) {
-            results = postgresClient.searchByVectorInOntology("OntologyClass", vectorList, pageable, model, ontologyId, true, curations);
+            results = postgresClient.searchByVectorInOntology("OntologyClass", vectorList, pageable, effectiveModel, ontologyId, true, curations);
         } else {
-            results = postgresClient.searchByVector("OntologyClass", vectorList, pageable, model, curations);
+            results = postgresClient.searchByVector("OntologyClass", vectorList, pageable, effectiveModel, curations);
         }
 
         // Transform results

@@ -22,6 +22,8 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -69,6 +71,29 @@ class McpEmbeddingServiceTest {
         assertEquals(1, result.size());
         assertEquals("shared_model", result.get(0).get("model"));
         assertEquals(true, result.get(0).get("can_embed"));
+    }
+
+    @Test
+    void listEmbeddingModelsMarksTheDeploymentsDefaultModelWhenThisOlsHasIt() {
+        postgresClient.embeddingModels = List.of("model-a", "harrier-oss-v1-27b_pca512");
+
+        List<Map<String, Object>> result = service.listEmbeddingModels();
+
+        assertEquals("harrier-oss-v1-27b_pca512", result.get(0).get("model"));
+        assertEquals(true, result.get(0).get("is_default"));
+        assertEquals(false, result.get(1).get("is_default"));
+
+        service.defaultEmbeddingModel = "model-a";
+        result = service.listEmbeddingModels();
+        assertEquals(false, result.get(0).get("is_default"));
+        assertEquals(true, result.get(1).get("is_default"), "the default is whatever the deployment is configured with");
+    }
+
+    @Test
+    void listEmbeddingModelsMarksNoDefaultWhenThisOlsLacksTheConfiguredOne() {
+        postgresClient.embeddingModels = List.of("model-a", "model-b");
+
+        assertTrue(service.listEmbeddingModels().stream().noneMatch(m -> (boolean) m.get("is_default")));
     }
 
     @Test
@@ -139,6 +164,65 @@ class McpEmbeddingServiceTest {
         assertEquals("test_model", embeddingServiceClient.lastModel);
         assertEquals("liver disease", embeddingServiceClient.lastText);
         assertEquals(List.of(1.5, -2.25, 0.0, 100.125), postgresClient.searchVectorVector);
+    }
+
+    @Test
+    void searchWithEmbeddingModelUsesTheDefaultModelWhenNoneIsGiven() throws IOException {
+        embeddingServiceClient.vectorToReturn = new float[] {1.0f};
+        postgresClient.embeddingModels = List.of("other_model", "harrier-oss-v1-27b_pca512");
+
+        service.searchWithEmbeddingModel("q", null, null, null, null, null);
+        assertEquals("harrier-oss-v1-27b_pca512", embeddingServiceClient.lastModel);
+        assertEquals("harrier-oss-v1-27b_pca512", postgresClient.searchVectorModel);
+
+        service.searchWithEmbeddingModel("q", " ", "efo", null, null, null);
+        assertEquals("harrier-oss-v1-27b_pca512", embeddingServiceClient.lastModel, "a blank model must be treated as absent");
+        assertEquals("harrier-oss-v1-27b_pca512", postgresClient.searchVectorInOntologyModel);
+    }
+
+    @Test
+    void searchWithEmbeddingModelUsesTheDeploymentsDefaultModelNotTheBuiltInOne() throws IOException {
+        embeddingServiceClient.vectorToReturn = new float[] {1.0f};
+        postgresClient.embeddingModels = List.of("harrier-oss-v1-27b_pca512", "deployment_model");
+        service.defaultEmbeddingModel = "deployment_model";
+
+        service.searchWithEmbeddingModel("q", null, null, null, null, null);
+
+        assertEquals("deployment_model", embeddingServiceClient.lastModel);
+        assertEquals("deployment_model", postgresClient.searchVectorModel);
+    }
+
+    @Test
+    void searchWithEmbeddingModelRefusesASearchThatNamesNoModelWhenThisOlsHasNoEmbeddings() {
+        postgresClient.embeddingModels = List.of();
+
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> service.searchWithEmbeddingModel("q", null, null, null, null, null));
+
+        assertEquals("No embedding model was given, and this OLS has no embeddings", refused.getMessage());
+        assertNull(embeddingServiceClient.lastModel, "nothing may be embedded for a search that is refused");
+    }
+
+    @Test
+    void searchWithEmbeddingModelRefusesASearchThatNamesNoModelWhenThisOlsLacksTheDefaultModel() {
+        postgresClient.embeddingModels = List.of("model-b", "model-a");
+
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> service.searchWithEmbeddingModel("q", null, null, null, null, null));
+
+        assertEquals("No embedding model was given, and this OLS has no default embedding model. "
+                + "It has embeddings for: model-a, model-b", refused.getMessage());
+        assertNull(embeddingServiceClient.lastModel);
+    }
+
+    @Test
+    void searchWithEmbeddingModelDoesNotLookForADefaultWhenAModelIsGiven() throws IOException {
+        embeddingServiceClient.vectorToReturn = new float[] {1.0f};
+        postgresClient.embeddingModels = null;   // reading the model list would fail
+
+        service.searchWithEmbeddingModel("q", "test_model", null, null, null, null);
+
+        assertEquals("test_model", embeddingServiceClient.lastModel);
     }
 
     @Test
