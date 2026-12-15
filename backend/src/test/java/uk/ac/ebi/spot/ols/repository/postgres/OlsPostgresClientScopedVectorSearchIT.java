@@ -237,23 +237,25 @@ class OlsPostgresClientScopedVectorSearchIT {
     @ValueSource(strings = {"OntologyProperty", "OntologyIndividual"})
     void globalTypedSearchFillsThePagePastCloserRowsOfOtherTypesAndDuplicateRows(String type) {
         String prefix = "hnswtyped+" + type + "+http://example.org/";
+        String curated = "hnswtyped2+" + type + "+http://example.org/B";
         PageRequest firstThree = PageRequest.of(0, 3);
 
         assertThat(ids(client.searchByVector(type, QUERY, firstThree, OLS_POSTGRES_CLIENT_EMBEDDING_MODEL, false)))
-                .containsExactly(prefix + "SYN", prefix + "A", prefix + "B");
+                .containsExactly(prefix + "SYN", prefix + "A", curated);
         assertThat(ids(client.searchByVector(type, QUERY, firstThree, OLS_POSTGRES_CLIENT_EMBEDDING_MODEL, true)))
-                .containsExactly(prefix + "B", prefix + "SYN", prefix + "A");
+                .containsExactly(curated, prefix + "SYN", prefix + "A");
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"OntologyProperty", "OntologyIndividual"})
-    void globalTypedSearchRanksExactlyIfTheIndexCannotFillThePage(String type) {
+    void globalTypedSearchIncludesVectorsAbsentFromTheCosineIndex(String type) {
         String prefix = "hnswtyped+" + type + "+http://example.org/";
         // The fourth entity's vector is all zeros and is absent from the cosine HNSW index.
         Page<JsonElement> page = client.searchByVector(type, QUERY, PageRequest.of(0, 4),
                 OLS_POSTGRES_CLIENT_EMBEDDING_MODEL, true);
 
-        assertThat(ids(page)).containsExactly(prefix + "B", prefix + "SYN", prefix + "A", prefix + "ZERO");
+        assertThat(ids(page)).containsExactly("hnswtyped2+" + type + "+http://example.org/B",
+                prefix + "SYN", prefix + "A", prefix + "ZERO");
     }
 
     @Test

@@ -119,7 +119,7 @@ public class OlsPostgresClient {
 
     /**
      * Whether a scope holding this many vectors is ranked exactly (true) or read from the HNSW
-     * index (false). See nearestEntitiesInScope.
+     * index (false). See nearestEntitiesDefinedInOntology.
      */
     static boolean ranksExactly(long vectorsInScope, long exactScanMaxVectors, boolean hnswIterativeScans) {
         return vectorsInScope <= exactScanMaxVectors || !hnswIterativeScans;
@@ -139,7 +139,7 @@ public class OlsPostgresClient {
 
     /**
      * The most vectors an ontology-scoped search will rank exactly. A scope with more is read from
-     * the HNSW index instead (see nearestEntitiesInScope).
+     * the HNSW index instead (see nearestEntitiesDefinedInOntology).
      *
      * <p>The count is of one kind of embedding (label or curation) of the entities searched, so
      * a search for one entity type counts only that type's vectors.
@@ -693,16 +693,12 @@ public class OlsPostgresClient {
 
         try (Connection conn = postgresClient.getConnection()) {
             DSLContext dsl = postgresClient.dsl(conn);
-            if (rareType && embeddingNodesCarryScope(dsl) && hnswIterativeScans(dsl)) {
-                List<ScoredId> nearest = nearestEntitiesInScope(dsl, embeddingColumn, vecLiteral,
-                        type, null, includeCurations, limit);
-                if (nearest.size() == limit) {
-                    return toVectorSearchPage(dsl, nearest, pageable);
-                }
+            if (rareType && embeddingNodesCarryScope(dsl)) {
+                return toVectorSearchPage(dsl, nearestEntitiesOfType(dsl, embeddingColumn, vecLiteral,
+                        type, includeCurations, limit), pageable);
             }
 
-            // A bounded index walk can still underfill. For these types rank all matching
-            // embeddings when it does, or when the loader schema or pgvector lacks index support.
+            // Old loader tables can still rank these sparse types exactly by joining on entity ID.
             Select<Record2<String, Double>> candidates = fetchVectorCandidatesSelect(dsl, embeddingColumn,
                     vecLiteral, LABEL_EMBEDDING, filterByType ? type : null, candidateLimit, rareType);
             if (includeCurations) {
@@ -732,7 +728,7 @@ public class OlsPostgresClient {
         try (Connection conn = postgresClient.getConnection()) {
             DSLContext dsl = postgresClient.dsl(conn);
             if (isDefiningOntology && embeddingNodesCarryScope(dsl)) {
-                List<ScoredId> nearest = nearestEntitiesInScope(dsl, embeddingColumn, vecLiteral,
+                List<ScoredId> nearest = nearestEntitiesDefinedInOntology(dsl, embeddingColumn, vecLiteral,
                         filterByType ? type : null, normalizedOntologyId, includeCurations, limit);
                 return toVectorSearchPage(dsl, nearest, pageable);
             }
@@ -776,6 +772,32 @@ public class OlsPostgresClient {
                 .join(en).on(field("en", "id", String.class).eq(field("emb", "entity_id", String.class)))
                 .where(where);
         return exact ? candidates.offset(DSL.inline(0)) : candidates.orderBy(distance.asc()).limit(candidateLimit);
+    }
+
+    /**
+     * Rank global sparse types exactly, with one scan of the ontology-leading embedding scope
+     * index per ontology. The lateral subquery keeps PostgreSQL from scanning the whole table
+     * or walking a global HNSW index dominated by other types.
+     */
+    private List<ScoredId> nearestEntitiesOfType(DSLContext dsl, String embeddingColumn, String vecLiteral,
+            String entityType, boolean includeCurations, int limit) {
+        Table<?> ontologies = OLS_ENTITIES.as("ont");
+        Table<?> emb = OLS_EMBEDDING_NODES.as("emb");
+        Field<Object> embedding = field("emb", embeddingColumn, Object.class);
+        List<String> embeddingTypes = includeCurations
+                ? List.of(LABEL_EMBEDDING, CURATION_EMBEDDING) : List.of(LABEL_EMBEDDING);
+        Condition scope = field("emb", "ontology_id", String.class).eq(field("ont", "ontology_id", String.class))
+                .and(field("emb", "type", String.class).in(embeddingTypes))
+                .and(field("emb", "entity_type", String.class).eq(entityType))
+                .and(embedding.isNotNull());
+
+        var vectors = DSL.lateral(DSL.select(field("emb", "entity_id", String.class).as("id"),
+                        vectorDistance(embedding, vecLiteral).as("dist"))
+                .from(emb).where(scope).offset(DSL.inline(0))).as("vectors");
+        var candidates = dsl.select(field("vectors", "id", String.class), field("vectors", "dist", Double.class))
+                .from(ontologies).crossJoin(vectors)
+                .where(field("ont", "type", String.class).eq("Ontology"));
+        return nearestEntities(dsl, candidates, limit);
     }
 
     private Select<Record2<String, Double>> fetchVectorCandidatesInOntologySelect(DSLContext dsl, String embeddingColumn, String vecLiteral,
@@ -839,10 +861,8 @@ public class OlsPostgresClient {
     }
 
     /**
-     * The {@code limit} nearest entities found in a scope, using the ontology id and entity type
-     * copied onto every embedding row (GitHub issues #1445 and #1545).
-     * Without an ontology filter the caller already checked iterative-scan support, and we go
-     * straight to the index rather than counting embeddings across all ontologies.
+     * The {@code limit} nearest entities among those an ontology defines, using the ontology id and
+     * entity type copied onto every embedding row (GitHub issue #1445).
      *
      * <p>With the ontology filter on {@code ols_entities}, behind a join, an HNSW scan cannot apply
      * it, and the planner's alternative is to walk every entity of the ontology and fetch each of
@@ -863,7 +883,7 @@ public class OlsPostgresClient {
      * on the page by its label distance is among the {@code limit} nearest by label, and likewise
      * for curations.
      */
-    private List<ScoredId> nearestEntitiesInScope(DSLContext dsl, String embeddingColumn, String vecLiteral,
+    private List<ScoredId> nearestEntitiesDefinedInOntology(DSLContext dsl, String embeddingColumn, String vecLiteral,
             String entityType, String ontologyId, boolean includeCurations, int limit) {
         Table<?> emb = OLS_EMBEDDING_NODES.as("emb");
         Field<Object> embedding = field("emb", embeddingColumn, Object.class);
@@ -874,32 +894,26 @@ public class OlsPostgresClient {
             // The embedding type is inlined, not bound, so that the predicates of the partial
             // indexes (WHERE type = '...') are provably implied whatever plan Postgres caches.
             Condition scope = field("emb", "type", String.class).eq(DSL.inline(embeddingType))
-                    .and(embedding.isNotNull());
-            if (ontologyId != null) {
-                scope = scope.and(field("emb", "ontology_id", String.class).eq(ontologyId));
-            }
+                    .and(embedding.isNotNull())
+                    .and(field("emb", "ontology_id", String.class).eq(ontologyId));
             if (entityType != null) {
                 scope = scope.and(field("emb", "entity_type", String.class).eq(entityType));
             }
 
+            // Counted from the scope index alone, and no further than is needed to choose.
+            long exactScanMax = Math.max(exactScanMaxVectors, 0);
+            long vectorsInScope = Optional.ofNullable(dsl.selectCount()
+                            .from(DSL.selectOne().from(emb).where(scope).limit(exactScanMax + 1).asTable("scoped"))
+                            .fetchOne(0, Long.class))
+                    .orElse(0L);
+
             List<ScoredId> candidates;
-            if (ontologyId == null) {
-                candidates = approximateNearestInScope(dsl, emb, embedding, vecLiteral, scope, limit, limit);
+            if (vectorsInScope == 0) {
+                candidates = List.of();
+            } else if (ranksExactly(vectorsInScope, exactScanMax, hnswIterativeScans(dsl))) {
+                candidates = exactNearestInScope(dsl, emb, embedding, vecLiteral, scope, limit);
             } else {
-                // Counted from the scope index alone, and no further than is needed to choose.
-                long exactScanMax = Math.max(exactScanMaxVectors, 0);
-                long vectorsInScope = Optional.ofNullable(dsl.selectCount()
-                                .from(DSL.selectOne().from(emb).where(scope).limit(exactScanMax + 1).asTable("scoped"))
-                                .fetchOne(0, Long.class))
-                        .orElse(0L);
-                if (vectorsInScope == 0) {
-                    candidates = List.of();
-                } else if (ranksExactly(vectorsInScope, exactScanMax, hnswIterativeScans(dsl))) {
-                    candidates = exactNearestInScope(dsl, emb, embedding, vecLiteral, scope, limit);
-                } else {
-                    long initialRows = Math.max((long) limit * HNSW_ROWS_PER_RESULT, HNSW_MIN_ROWS);
-                    candidates = approximateNearestInScope(dsl, emb, embedding, vecLiteral, scope, limit, initialRows);
-                }
+                candidates = approximateNearestInScope(dsl, emb, embedding, vecLiteral, scope, limit);
             }
             for (ScoredId candidate : candidates) {
                 bestDistanceById.merge(candidate.id(), candidate.distance(), OlsPostgresClient::nearer);
@@ -967,9 +981,9 @@ public class OlsPostgresClient {
      *
      * <p>An entity usually has several embedding rows (its label and each synonym) and they tend to
      * be close to one another, so filling a page of {@code limit} entities takes more than
-     * {@code limit} rows. Ontology searches start at a multiple of the page size, while global
-     * typed searches start at the page size to avoid reading many more rare rows than requested.
-     * If duplicate IDs leave too few entities, the limit widens to at least the usual scan floor.
+     * {@code limit} rows. The row limit starts at a small multiple of the page size and is widened
+     * if those rows turn out to belong to too few entities. A widened scan revisits pages the
+     * previous one has just read, so it costs little beyond the extra distance it covers.
      *
      * <p>What comes back is the index's answer, not the exact one. It is close to exact when the
      * query is about what the ontology is about. The further the query is from the ontology, the
@@ -978,9 +992,10 @@ public class OlsPostgresClient {
      * or empty.
      */
     private List<ScoredId> approximateNearestInScope(DSLContext dsl, Table<?> emb, Field<Object> embedding, String vecLiteral,
-            Condition scope, int limit, long rowLimit) {
+            Condition scope, int limit) {
         Field<Double> distance = vectorDistance(embedding, vecLiteral).as("dist");
 
+        long rowLimit = Math.max((long) limit * HNSW_ROWS_PER_RESULT, HNSW_MIN_ROWS);
         for (int widenings = 0; ; widenings++) {
             List<ScoredId> nearestRows = scoredIds(fetchWithLocalSettings(dsl,
                     DSL.select(field("emb", "entity_id", String.class).as("id"), distance)
@@ -997,7 +1012,7 @@ public class OlsPostgresClient {
                     || nearestRows.stream().map(ScoredId::id).distinct().count() >= limit) {
                 return nearestRows;
             }
-            rowLimit = Math.max(HNSW_MIN_ROWS, rowLimit * HNSW_ROW_LIMIT_GROWTH);
+            rowLimit *= HNSW_ROW_LIMIT_GROWTH;
         }
     }
 

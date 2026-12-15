@@ -1544,26 +1544,32 @@ public final class PostgresIntegrationTestSupport {
                     "hnswzero+hnswclass+" + iri, zero[1]);
         }
 
+        for (String ontology : List.of("hnswtyped", "hnswtyped2")) {
+            String iri = "http://example.org/" + ontology;
+            insertMinimalEntity(connection, ontology + "+ontology+" + iri, "Ontology", iri, ontology,
+                    false, true, ontology);
+        }
         for (String type : List.of("OntologyProperty", "OntologyIndividual")) {
-            String ontology = "hnswtyped";
-            String prefix = ontology + "+" + type + "+http://example.org/";
-            for (String suffix : List.of("SYN", "A", "B", "ZERO")) {
-                String id = prefix + suffix;
-                insertMinimalEntity(connection, id, type, "http://example.org/" + suffix, ontology,
-                        false, true, suffix);
+            String prefix = "hnswtyped+" + type + "+http://example.org/";
+            String secondPrefix = "hnswtyped2+" + type + "+http://example.org/";
+            for (String suffix : List.of("SYN", "A", "ZERO")) {
+                insertMinimalEntity(connection, prefix + suffix, type, "http://example.org/" + suffix,
+                        "hnswtyped", false, true, suffix);
             }
-            for (int i = 1; i <= 50; i++) {
+            insertMinimalEntity(connection, secondPrefix + "B", type, "http://example.org/B",
+                    "hnswtyped2", false, true, "B");
+            for (int i = 1; i <= 41; i++) {
                 insertEmbeddingNodeOfEntity(connection, embeddingColumn, type + "-syn-" + i, "LabelEmbedding",
                         prefix + "SYN", "[4,3," + i / 1000.0 + ",0]");
             }
             insertEmbeddingNodeOfEntity(connection, embeddingColumn, type + "-a", "LabelEmbedding",
                     prefix + "A", "[3,4,0,0]");
             insertEmbeddingNodeOfEntity(connection, embeddingColumn, type + "-b", "LabelEmbedding",
-                    prefix + "B", "[0,1,0,0]");
+                    secondPrefix + "B", "[0,1,0,0]");
             insertEmbeddingNodeOfEntity(connection, embeddingColumn, type + "-zero", "LabelEmbedding",
                     prefix + "ZERO", "[0,0,0,0]");
             insertEmbeddingNodeOfEntity(connection, embeddingColumn, type + "-curation", "CurationEmbedding",
-                    prefix + "B", "[1,0,0,0]");
+                    secondPrefix + "B", "[1,0,0,0]");
         }
 
         try (Statement statement = connection.createStatement()) {
