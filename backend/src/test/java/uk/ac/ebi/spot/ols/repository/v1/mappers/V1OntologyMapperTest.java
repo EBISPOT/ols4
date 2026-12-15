@@ -98,7 +98,7 @@ class V1OntologyMapperTest {
 
         JsonArray preferredRootTerms = new JsonArray();
         preferredRootTerms.add("http://example.org/TEST_0000001");
-        json.add("preferredRootTerms", preferredRootTerms);
+        json.add("preferredRoot", preferredRootTerms);
 
         json.addProperty("numberOfClasses", "5");
         json.addProperty("numberOfProperties", "2");

@@ -45,7 +45,7 @@ public class V1TermMapper {
         term.oboDefinitionCitations = V1OboDefinitionCitationExtractor.extractFromJson(localizedJson);
         term.oboXrefs = V1OboXrefExtractor.extractFromJson(localizedJson);
         term.oboSynonyms = V1OboSynonymExtractor.extractFromJson(localizedJson);
-        term.isPreferredRoot = false;
+        term.isPreferredRoot = Boolean.parseBoolean(JsonHelper.getString(localizedJson, IS_PREFERRED_ROOT.getText()));
 
         term.isDefiningOntology = Boolean.parseBoolean(JsonHelper.getString(localizedJson, IS_DEFINING_ONTOLOGY.getText()));
 
