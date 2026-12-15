@@ -182,7 +182,9 @@ public class V1SearchController {
             }
         }
 
-        searchQuery.addFilter("isObsolete", List.of(Boolean.toString(queryObsoletes)), SearchType.WHOLE_FIELD);
+        if (!queryObsoletes) {
+            searchQuery.addFilter("isObsolete", List.of("false"), SearchType.WHOLE_FIELD);
+        }
 
         // Facet fields
         searchQuery.addFacetField("ontologyId");

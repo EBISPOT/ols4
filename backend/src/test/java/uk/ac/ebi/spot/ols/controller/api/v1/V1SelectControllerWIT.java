@@ -132,7 +132,7 @@ class V1SelectControllerWIT {
 
         OlsSearchQuery query = capturedQuery();
         assertThat(filterValues(query, "isDefiningOntology")).containsExactly("true");
-        assertThat(filterValues(query, "isObsolete")).containsExactly("true");
+        assertThat(filterValuesList(query, "isObsolete")).isEmpty();
     }
 
     @Test
