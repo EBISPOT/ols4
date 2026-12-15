@@ -52,9 +52,6 @@ public class V1OntologyTermController {
     V1TermAssembler termAssembler;
 
     @Autowired
-    V1PreferredRootTermAssembler preferredRootTermAssembler;
-
-    @Autowired
     V1JsTreeRepository jsTreeRepository;
 
     @Autowired
@@ -175,7 +172,7 @@ public class V1OntologyTermController {
 
         if (preferredRoots == null)
           throw new ResourceNotFoundException("No preferred roots could be found for " + ontologyId);
-        return new ResponseEntity<>(assembler.toModel(preferredRoots, preferredRootTermAssembler),
+        return new ResponseEntity<>(assembler.toModel(preferredRoots, termAssembler),
             HttpStatus.OK);
     }
 
