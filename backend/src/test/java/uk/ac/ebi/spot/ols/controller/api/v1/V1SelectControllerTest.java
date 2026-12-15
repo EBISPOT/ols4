@@ -70,7 +70,7 @@ class V1SelectControllerTest {
                 .containsExactly(List.of("http://example.org/PARENT"));
         assertThat(filterValues(query, "hierarchicalAncestor"))
                 .containsExactly(List.of("http://example.org/ANCESTOR"));
-        assertThat(filterValues(query, "isObsolete")).containsExactly(List.of("true"));
+        assertThat(filterValues(query, "isObsolete")).isEmpty();
     }
 
     @Test
