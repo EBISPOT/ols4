@@ -116,7 +116,9 @@ public class V1SelectController {
             searchQuery.addFilter("hierarchicalAncestor", allChildrenOf, SearchType.WHOLE_FIELD);
         }
 
-        searchQuery.addFilter("isObsolete", List.of(Boolean.toString(queryObsoletes)), SearchType.WHOLE_FIELD);
+        if (!queryObsoletes) {
+            searchQuery.addFilter("isObsolete", List.of("false"), SearchType.WHOLE_FIELD);
+        }
 
         logger.debug("select: searchText={}", query);
 

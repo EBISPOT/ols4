@@ -81,7 +81,7 @@ class V1SearchControllerTest {
                 .containsExactly(
                         List.of("http://example.org/PARENT"),
                         List.of("http://example.org/ANCESTOR"));
-        assertThat(filterValues(query, "isObsolete")).containsExactly(List.of("true"));
+        assertThat(filterValues(query, "isObsolete")).isEmpty();
         assertThat((List<String>) field(query, "facetFields")).isEqualTo(List.of(
                 "ontologyId",
                 "ontologyIri",

@@ -181,7 +181,7 @@ class V1SearchControllerWIT {
         OlsSearchQuery query = capturedQuery();
         assertThat(filterValues(query, "isDefiningOntology")).containsExactly("true");
         assertThat(filterValues(query, "hasChildren")).containsExactly("false");
-        assertThat(filterValues(query, "isObsolete")).containsExactly("true");
+        assertThat(filterValuesList(query, "isObsolete")).isEmpty();
         verify(searchClient).searchRaw(any(OlsSearchQuery.class),
                 org.mockito.ArgumentMatchers.eq(0), org.mockito.ArgumentMatchers.eq(10),
                 org.mockito.ArgumentMatchers.eq(true));
