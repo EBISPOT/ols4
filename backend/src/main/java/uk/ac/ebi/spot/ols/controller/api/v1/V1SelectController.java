@@ -96,11 +96,11 @@ public class V1SelectController {
             searchQuery.addFilter("ontologyId", ontologies, SearchType.WHOLE_FIELD);
         }
 
-        if (types != null) {
+        if (types != null && !types.isEmpty()) {
             searchQuery.addFilter("type", types, SearchType.WHOLE_FIELD);
         }
 
-        if (slims != null) {
+        if (slims != null && !slims.isEmpty()) {
             searchQuery.addFilter("subset", slims, SearchType.WHOLE_FIELD);
         }
 
@@ -108,11 +108,11 @@ public class V1SelectController {
             searchQuery.addFilter("isDefiningOntology", List.of("true"), SearchType.WHOLE_FIELD);
         }
 
-        if (childrenOf != null) {
+        if (childrenOf != null && !childrenOf.isEmpty()) {
             searchQuery.addFilter("directAncestor", childrenOf, SearchType.WHOLE_FIELD);
         }
 
-        if (allChildrenOf != null) {
+        if (allChildrenOf != null && !allChildrenOf.isEmpty()) {
             searchQuery.addFilter("hierarchicalAncestor", allChildrenOf, SearchType.WHOLE_FIELD);
         }
 
