@@ -4,6 +4,8 @@ import com.google.gson.JsonElement;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -47,13 +49,14 @@ class ClassRepositoryIT {
         repositoryHandle.close();
     }
 
-    @Test
-    void returnsDirectChildrenAndAncestorsFromProductionHierarchyColumns() {
+    @ParameterizedTest
+    @ValueSource(strings = {"efo", "EFO", "EfO"})
+    void returnsDirectChildrenAndAncestorsFromProductionHierarchyColumns(String ontologyId) {
         Page<JsonElement> children = repository.getChildrenByOntologyId(
-                "efo", PageRequest.of(0, 20), ROOT_IRI, false, true, null, null, "en",
+                ontologyId, PageRequest.of(0, 20), ROOT_IRI, false, true, null, null, "en",
                 new JsonTransformOptions());
         Page<JsonElement> ancestors = repository.getAncestorsByOntologyId(
-                "efo", PageRequest.of(0, 20), CHILD_IRI, false, "en",
+                ontologyId, PageRequest.of(0, 20), CHILD_IRI, false, "en",
                 new JsonTransformOptions());
 
         assertThat(iris(children)).containsExactly(CHILD_IRI);
@@ -172,21 +175,22 @@ class ClassRepositoryIT {
         assertThat(iris(searched)).containsExactly(CHILD_IRI);
     }
 
-    @Test
-    void returnsEveryDirectAndHierarchicalRelationshipFromProductionColumns() {
+    @ParameterizedTest
+    @ValueSource(strings = {"efo", "EFO", "EfO"})
+    void returnsEveryDirectAndHierarchicalRelationshipFromProductionColumns(String ontologyId) {
         JsonTransformOptions options = new JsonTransformOptions();
         PageRequest page = PageRequest.of(0, 20);
 
         assertThat(iris(repository.getDescendantsByOntologyId(
-                "efo", page, ROOT_IRI, false, "en", options))).containsExactly(CHILD_IRI);
+                ontologyId, page, ROOT_IRI, false, "en", options))).containsExactly(CHILD_IRI);
         assertThat(iris(repository.getHierarchicalChildrenByOntologyId(
-                "efo", page, ROOT_IRI, false, true, null, "en", options))).containsExactly(CHILD_IRI);
+                ontologyId, page, ROOT_IRI, false, true, null, "en", options))).containsExactly(CHILD_IRI);
         assertThat(iris(repository.getHierarchicalAncestorsByOntologyId(
-                "efo", page, CHILD_IRI, false, true, "en", options))).containsExactly(ROOT_IRI);
+                ontologyId, page, CHILD_IRI, false, true, "en", options))).containsExactly(ROOT_IRI);
         assertThat(iris(repository.getHierarchicalDescendantsByOntologyId(
-                "efo", page, ROOT_IRI, false, "en", options))).containsExactly(CHILD_IRI);
+                ontologyId, page, ROOT_IRI, false, "en", options))).containsExactly(CHILD_IRI);
         assertThat(iris(repository.getIndividualAncestorsByOntologyId(
-                "efo", page, INDIVIDUAL_IRI, false, true, "en", options))).containsExactly(ROOT_IRI);
+                ontologyId, page, INDIVIDUAL_IRI, false, true, "en", options))).containsExactly(ROOT_IRI);
     }
 
     @Test

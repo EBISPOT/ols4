@@ -28,6 +28,7 @@ import java.io.IOException;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.HashMap;
 
@@ -129,7 +130,7 @@ public class PropertyRepository {
         Validation.validateOntologyId(ontologyId);
         Validation.validateLang(lang);
 
-        String id = ontologyId + "+property+" + iri;
+        String id = ontologyId.toLowerCase(Locale.ROOT) + "+property+" + iri;
 
         Map<String, String> nodeProps = propertyNodeProperties(includeObsolete, includeImported);
         if (treeContext) nodeProps.put("treeContext", "true");
@@ -148,7 +149,7 @@ public class PropertyRepository {
         Validation.validateOntologyId(ontologyId);
         Validation.validateLang(lang);
 
-        String id = ontologyId + "+property+" + iri;
+        String id = ontologyId.toLowerCase(Locale.ROOT) + "+property+" + iri;
 
         return this.postgresClient.getAncestors(id, propertyNodeProperties(includeObsolete, includeImported), pageable)
                 .map(e -> JsonTransformer.transformJson(e, lang, outputOpts))

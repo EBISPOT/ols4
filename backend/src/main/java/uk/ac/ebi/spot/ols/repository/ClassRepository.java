@@ -31,6 +31,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 @Component
@@ -126,7 +127,7 @@ public class ClassRepository {
         Validation.validateOntologyId(ontologyId);
         Validation.validateLang(lang);
 
-        String id = ontologyId + "+class+" + iri;
+        String id = ontologyId.toLowerCase(Locale.ROOT) + "+class+" + iri;
 
         Map<String, String> nodeProps = classNodeProperties(includeObsolete, includeImported);
         if (treeContext) nodeProps.put("treeContext", "true");
@@ -154,7 +155,7 @@ public class ClassRepository {
         Map<String, String> props = classNodeProperties(includeObsolete, includeImported);
         props.remove("type");
         if (treeContext) props.put("treeContext", "true");
-        return postgresClient.getTreeChildren(ontologyId, iri, props, pageable, search, subsetTree, individualsOnly,
+        return postgresClient.getTreeChildren(ontologyId.toLowerCase(Locale.ROOT), iri, props, pageable, search, subsetTree, individualsOnly,
                         outputOpts.getMaxInlineChildren())
                 .map(e -> JsonTransformer.transformJson(e, lang, outputOpts));
     }
@@ -164,7 +165,7 @@ public class ClassRepository {
         Validation.validateOntologyId(ontologyId);
         Validation.validateLang(lang);
 
-        String id = ontologyId + "+class+" + iri;
+        String id = ontologyId.toLowerCase(Locale.ROOT) + "+class+" + iri;
 
         Map<String, String> nodeProps = classNodeProperties(includeObsolete, true);
 
@@ -178,7 +179,7 @@ public class ClassRepository {
         Validation.validateOntologyId(ontologyId);
         Validation.validateLang(lang);
 
-        String id = ontologyId + "+class+" + iri;
+        String id = ontologyId.toLowerCase(Locale.ROOT) + "+class+" + iri;
 
         Map<String, String> nodeProps = classNodeProperties(includeObsolete, true);
 
@@ -191,7 +192,7 @@ public class ClassRepository {
         Validation.validateOntologyId(ontologyId);
         Validation.validateLang(lang);
 
-        String id = ontologyId + "+class+" + iri;
+        String id = ontologyId.toLowerCase(Locale.ROOT) + "+class+" + iri;
 
         Map<String, String> nodeProps = classNodeProperties(includeObsolete, true);
 
@@ -209,7 +210,7 @@ public class ClassRepository {
         Validation.validateOntologyId(ontologyId);
         Validation.validateLang(lang);
 
-        String id = ontologyId + "+class+" + iri;
+        String id = ontologyId.toLowerCase(Locale.ROOT) + "+class+" + iri;
 
         Map<String, String> nodeProps = classNodeProperties(includeObsolete, includeImported);
         if (treeContext) nodeProps.put("treeContext", "true");
@@ -224,7 +225,7 @@ public class ClassRepository {
         Validation.validateOntologyId(ontologyId);
         Validation.validateLang(lang);
 
-        String id = ontologyId + "+class+" + iri;
+        String id = ontologyId.toLowerCase(Locale.ROOT) + "+class+" + iri;
 
         Map<String, String> nodeProps = classNodeProperties(includeObsolete, includeImported);
 
@@ -238,7 +239,7 @@ public class ClassRepository {
         Validation.validateOntologyId(ontologyId);
         Validation.validateLang(lang);
 
-        String id = ontologyId + "+individual+" + iri;
+        String id = ontologyId.toLowerCase(Locale.ROOT) + "+individual+" + iri;
 
         Map<String, String> nodeProps = classNodeProperties(includeObsolete, includeImported);
 
