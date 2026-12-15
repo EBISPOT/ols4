@@ -163,7 +163,11 @@
       "shortForm": "EFO_0999",
       "curie": "EFO:0999",
       "subset": ["legacy"],
-      "relatedTo": [],
+      "relatedTo": [
+        "http://example.org/DUO_0001",
+        "http://example.org/EFO_0999",
+        "http://example.org/EFO_1999"
+      ],
       "tags": ["archived"],
       "domain": ["biology"],
       "http://example.org/category": ["archived"],
@@ -183,6 +187,12 @@
         "isDefiningOntology": true,
         "hasDirectParents": false,
         "hasHierarchicalParents": false,
+        "relatedTo": [
+          {"property": "http://www.w3.org/2000/01/rdf-schema#seeAlso", "value": "http://example.org/DUO_0001"},
+          {"property": "http://www.w3.org/2000/01/rdf-schema#seeAlso", "value": "http://example.org/EFO_0999"},
+          {"property": "http://www.w3.org/2000/01/rdf-schema#seeAlso", "value": "http://example.org/EFO_1999"},
+          {"property": "http://example.org/related", "value": "http://example.org/EFO_1999"}
+        ],
         "linkedEntities": {}
       }
     }

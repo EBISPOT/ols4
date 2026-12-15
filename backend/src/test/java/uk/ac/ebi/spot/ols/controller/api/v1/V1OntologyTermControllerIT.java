@@ -73,7 +73,7 @@ class V1OntologyTermControllerIT {
             URI.create(PARENT_URI + "/hierarchicalDescendants");
     private static final URI GRAPH_URI = URI.create(TERM_URI + "/graph");
     private static final URI RELATED_URI = URI.create(
-            "/api/ontologies/EFO/terms/http%253A%252F%252Fexample.org%252FEFO_0002"
+            "/api/ontologies/EFO/terms/http%253A%252F%252Fexample.org%252FEFO_0999"
                     + "/http%253A%252F%252Fexample.org%252Frelated");
     private static final URI SHORTCUT_CHILDREN_URI = URI.create("/api/ontologies/EFO/children");
     private static final URI SHORTCUT_DESCENDANTS_URI =
@@ -311,7 +311,7 @@ class V1OntologyTermControllerIT {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.page.totalElements").value(1))
                 .andExpect(jsonPath("$._embedded.terms[0].iri")
-                        .value("http://example.org/EFO_0001"));
+                        .value("http://example.org/EFO_1999"));
     }
 
     @Test

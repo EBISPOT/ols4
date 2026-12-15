@@ -156,6 +156,14 @@ class OlsPostgresClientGraphIT {
         assertThat(ids(page)).containsExactly(GRAPH_RELATED);
     }
 
+    @Test
+    void getRelatedToFiltersAnAnnotatedRelationshipByProperty() {
+        Page<JsonElement> page = client.getRelatedTo(
+                GRAPH_CHILD_ACTIVE, "http://example.org/hasRelated", ANY_PAGEABLE);
+
+        assertThat(ids(page)).containsExactly(GRAPH_RELATED);
+    }
+
     // ------------------------------------------------------------------
     // getDirectChildren (both overloads) / getHierarchicalChildren / getDescendants /
     // getHierarchicalDescendants / getRelatedFrom -- all backed by lookupArraySources.

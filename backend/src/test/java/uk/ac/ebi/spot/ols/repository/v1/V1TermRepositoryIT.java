@@ -304,23 +304,25 @@ class V1TermRepositoryIT {
     }
 
     @Test
-    void returnsRelatedEntitiesRegardlessOfTheRequestedPropertyIri() {
-        PageRequest pageable = PageRequest.of(0, 20);
+    void filtersRelatedEntitiesByPropertyBeforeCountingAndPaging() {
+        String source = "http://example.org/EFO_0999";
+        String seeAlso = "http://www.w3.org/2000/01/rdf-schema#seeAlso";
+        String otherProperty = "http://example.org/related";
+        Page<V1Term> first = repository.getRelated("efo", source, "en", seeAlso, PageRequest.of(0, 1));
+        Page<V1Term> second = repository.getRelated("efo", source, "en", seeAlso, PageRequest.of(1, 1));
 
-        // getRelated's `relation` (property IRI) parameter is not used to filter the query — it
-        // returns every related_to target regardless of which specific relation was requested.
-        // Documented here as observed behavior; no committed system-regression baseline exercises
-        // this route, so there is no evidence either way of the intended contract.
-        assertThat(repository.getRelated(
-                "efo", "http://example.org/EFO_0002", "en",
-                "http://www.w3.org/2000/01/rdf-schema#seeAlso", pageable))
-                .extracting(term -> term.iri)
-                .containsExactly("http://example.org/EFO_0001");
-        assertThat(repository.getRelated(
-                "efo", "http://example.org/EFO_0002", "en",
-                "http://purl.obolibrary.org/obo/RO_0000052", pageable))
-                .extracting(term -> term.iri)
-                .containsExactly("http://example.org/EFO_0001");
+        assertThat(first).extracting(term -> term.iri).containsExactly("http://example.org/EFO_0999");
+        assertThat(second).extracting(term -> term.iri).containsExactly("http://example.org/EFO_1999");
+        assertThat(first.getTotalElements()).isEqualTo(2);
+        assertThat(second.getTotalElements()).isEqualTo(2);
+
+        assertThat(repository.getRelated("efo", source, "en", otherProperty, PageRequest.of(0, 20)))
+                .extracting(term -> term.iri).containsExactly("http://example.org/EFO_1999");
+
+        Page<V1Term> unknown = repository.getRelated(
+                "efo", source, "en", "http://example.org/unknown", PageRequest.of(0, 20));
+        assertThat(unknown).isEmpty();
+        assertThat(unknown.getTotalElements()).isZero();
     }
 
     @Test

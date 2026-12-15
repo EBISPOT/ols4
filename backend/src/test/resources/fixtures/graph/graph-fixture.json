@@ -84,7 +84,12 @@
         "id": "graphtest+class+http://example.org/GRAPH_CHILD_ACTIVE",
         "iri": "http://example.org/GRAPH_CHILD_ACTIVE",
         "label": "Graph Child Active",
-        "ontologyId": "graphtest"
+        "ontologyId": "graphtest",
+        "relatedTo": [{
+          "type": ["reification"],
+          "value": {"property": "http://example.org/hasRelated", "value": "http://example.org/GRAPH_RELATED"},
+          "axioms": [{"http://example.org/note": "Annotated relation"}]
+        }]
       }
     },
     {
