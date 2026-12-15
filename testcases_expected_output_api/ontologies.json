@@ -328,7 +328,11 @@
       "namespace": "duo",
       "oboSlims": false,
       "preferredPrefix": "DUO",
-      "preferredRootTerms": [],
+      "preferredRootTerms": [
+        "http://purl.obolibrary.org/obo/DUO_0000001",
+        "http://purl.obolibrary.org/obo/DUO_0000017",
+        "http://purl.obolibrary.org/obo/OBI_0000066"
+      ],
       "synonymProperties": [],
       "title": "Data Use Ontology",
       "tracker": "https://github.com/EBISPOT/DUO/issues",
@@ -4883,7 +4887,9 @@
       "namespace": "preferred-root",
       "oboSlims": false,
       "preferredPrefix": "Preferred-Root",
-      "preferredRootTerms": [],
+      "preferredRootTerms": [
+        "http://www.ebi.ac.uk/testcases/defined-fields/PreferredRoot.owl#PreferredRoot_0001"
+      ],
       "synonymProperties": [],
       "versionIri": "http://www.ebi.ac.uk/testcases/defined-fields/v.0.0.1/PreferredRoot.owl"
     },
