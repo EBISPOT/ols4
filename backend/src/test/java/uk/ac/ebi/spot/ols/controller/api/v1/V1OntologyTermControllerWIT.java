@@ -419,7 +419,10 @@ class V1OntologyTermControllerWIT {
                 .thenReturn(preferredRoot);
 
         ObjectMapper mapper = new ObjectMapper();
-        var detail = mockMvc.perform(get(TERM_URI)).andExpect(status().isOk()).andReturn();
+        var detail = mockMvc.perform(get(TERM_URI))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$._links.jstree.href", endsWith("/jstree")))
+                .andReturn();
         var list = mockMvc.perform(get(PREFERRED_ROOTS_URI)).andExpect(status().isOk()).andReturn();
         var detailLinks = mapper.readTree(detail.getResponse().getContentAsString()).path("_links");
         var listLinks = mapper.readTree(list.getResponse().getContentAsString())

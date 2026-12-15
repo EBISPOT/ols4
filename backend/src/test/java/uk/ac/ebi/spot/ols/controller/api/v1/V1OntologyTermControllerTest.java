@@ -173,7 +173,7 @@ class V1OntologyTermControllerTest {
                 "efo", "http://example.org/EFO_1001", "en"))
                 .thenReturn(term());
         EntityModel<V1Term> assembled = EntityModel.of(term());
-        when(termAssembler.toModel(org.mockito.ArgumentMatchers.any())).thenReturn(assembled);
+        when(termAssembler.toModelWithRootJsTree(org.mockito.ArgumentMatchers.any())).thenReturn(assembled);
 
         var response = controller.getTerm(
                 "EFO", "http%3A%2F%2Fexample.org%2FEFO_1001", "en");
