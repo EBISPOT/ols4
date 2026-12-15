@@ -24,6 +24,7 @@ import java.io.IOException;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import static uk.ac.ebi.ols.shared.DefinedFields.*;
 
@@ -122,7 +123,7 @@ public class IndividualRepository {
         // individual's hierarchical parent can also be a class (asserted as an
         // existential restriction on a configured hierarchical property), and this
         // endpoint serves the individual children of such class nodes too.
-        return this.postgresClient.getHierarchicalChildrenByIri(ontologyId, iri, nodeProps, pageable, subsetTree)
+        return this.postgresClient.getHierarchicalChildrenByIri(ontologyId.toLowerCase(Locale.ROOT), iri, nodeProps, pageable, subsetTree)
                 .map(e -> JsonTransformer.transformJson(e, lang, outputOpts))
                 ;
     }
@@ -132,7 +133,7 @@ public class IndividualRepository {
         Validation.validateOntologyId(ontologyId);
         Validation.validateLang(lang);
 
-        String id = ontologyId + "+individual+" + iri;
+        String id = ontologyId.toLowerCase(Locale.ROOT) + "+individual+" + iri;
 
         // An individual's hierarchical ancestry can climb into classes (through an
         // existential restriction on a configured hierarchical property), so the

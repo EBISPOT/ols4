@@ -20,6 +20,7 @@ import uk.ac.ebi.spot.ols.repository.helpers.SearchFieldsParser;
 import java.io.IOException;
 import java.util.Collection;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 @Component
@@ -35,7 +36,7 @@ public class EntityRepository {
             Pageable pageable, String lang, JsonTransformOptions outputOpts) {
         Validation.validateOntologyId(ontologyId);
         Validation.validateLang(lang);
-        return postgresClient.getTreeAncestors(ontologyId, iri, pageable)
+        return postgresClient.getTreeAncestors(ontologyId.toLowerCase(Locale.ROOT), iri, pageable)
                 .map(e -> JsonTransformer.transformJson(e, lang, outputOpts));
     }
 

@@ -4,6 +4,8 @@ import com.google.gson.JsonElement;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -146,16 +148,17 @@ class PropertyRepositoryIT {
         assertThat(missing).isNull();
     }
 
-    @Test
-    void returnsDirectChildrenAndAncestorsFromProductionHierarchyColumns() {
+    @ParameterizedTest
+    @ValueSource(strings = {"efo", "EFO", "EfO"})
+    void returnsDirectChildrenAndAncestorsFromProductionHierarchyColumns(String ontologyId) {
         Page<JsonElement> children = repository.getChildrenByOntologyId(
-                "efo",
+                ontologyId,
                 PageRequest.of(0, 20),
                 "http://example.org/EFO_0100",
                 true, null, "en",
                 new JsonTransformOptions());
         Page<JsonElement> ancestors = repository.getAncestorsByOntologyId(
-                "efo",
+                ontologyId,
                 PageRequest.of(0, 20),
                 "http://example.org/EFO_0101",
                 true, "en",
