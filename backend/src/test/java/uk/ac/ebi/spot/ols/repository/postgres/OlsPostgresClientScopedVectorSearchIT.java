@@ -174,6 +174,29 @@ class OlsPostgresClientScopedVectorSearchIT {
         assertThat(scores(page)).containsExactly(1.0, 0.8, 0.5);
     }
 
+    @Test
+    void aGlobalPageBeyondTheFirstFortyRankedEntitiesMatchesTheCombinedResults() {
+        var combined = client.searchByVector("HnswClass", QUERY, PageRequest.of(0, 60),
+                OLS_POSTGRES_CLIENT_EMBEDDING_MODEL, false);
+        var page = client.searchByVector("HnswClass", QUERY, PageRequest.of(2, 20),
+                OLS_POSTGRES_CLIENT_EMBEDDING_MODEL, false);
+
+        assertThat(ids(combined)).hasSize(60);
+        assertThat(ids(page)).containsExactlyElementsOf(ids(combined).subList(40, 60));
+    }
+
+    @ParameterizedTest
+    @EnumSource(Answer.class)
+    void laterPagesMatchTheCorrespondingPartOfTheCombinedRankedResults(Answer answer) {
+        var combined = search(answer, "HnswClass", 4, "hnswwide", false);
+        var second = client.searchByVectorInOntology("HnswClass", QUERY, PageRequest.of(1, 2),
+                OLS_POSTGRES_CLIENT_EMBEDDING_MODEL, "hnswwide", true, false);
+
+        assertThat(ids(second)).containsExactlyElementsOf(ids(combined).subList(2, 4));
+        assertThat(second.getTotalElements()).isEqualTo(4);
+        assertThat(second.hasNext()).isFalse();
+    }
+
     @ParameterizedTest
     @EnumSource(Answer.class)
     void returnsEachEntityOnceHoweverManyOfItsEmbeddingsMatch(Answer answer) {

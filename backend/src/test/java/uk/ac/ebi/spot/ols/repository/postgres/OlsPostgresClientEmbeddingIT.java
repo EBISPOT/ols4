@@ -117,6 +117,37 @@ class OlsPostgresClientEmbeddingIT {
     }
 
     @Test
+    void getSimilarAdvancesPastThePreviousPageAndKeepsTheTotalOnAnEmptyPage() {
+        var first = client.getSimilar("EmbClass", EMB_SOURCE_IRI, PageRequest.of(0, 2), OLS_POSTGRES_CLIENT_EMBEDDING_MODEL);
+        var second = client.getSimilar("EmbClass", EMB_SOURCE_IRI, PageRequest.of(1, 2), OLS_POSTGRES_CLIENT_EMBEDDING_MODEL);
+        var pastEnd = client.getSimilar("EmbClass", EMB_SOURCE_IRI, PageRequest.of(2, 2), OLS_POSTGRES_CLIENT_EMBEDDING_MODEL);
+
+        assertThat(ids(first)).containsExactly(EMB_IDENTICAL_DIR_ID, EMB_DIAG_ID);
+        assertThat(first.hasNext()).isTrue();
+        assertThat(ids(second)).containsExactly(EMB_ORTHO_ID, EMB_OPPOSITE_ID);
+        assertThat(second.hasNext()).isFalse();
+        assertThat(pastEnd.getContent()).isEmpty();
+        assertThat(pastEnd.getTotalElements()).isEqualTo(4);
+    }
+
+    @Test
+    void getSimilarBreaksDistanceTiesByIdAcrossPages() {
+        var first = client.getSimilar("EmbClass", EMB_ORTHO_IRI, PageRequest.of(0, 2), OLS_POSTGRES_CLIENT_EMBEDDING_MODEL);
+        var second = client.getSimilar("EmbClass", EMB_ORTHO_IRI, PageRequest.of(1, 2), OLS_POSTGRES_CLIENT_EMBEDDING_MODEL);
+
+        assertThat(ids(first)).containsExactly(EMB_DIAG_ID, EMB_IDENTICAL_DIR_ID);
+        assertThat(ids(second)).containsExactly(EMB_OPPOSITE_ID, "embtest+embclass+" + EMB_SOURCE_IRI);
+    }
+
+    @Test
+    void rejectsAnOffsetBeyondTheVectorCandidateBudgetWithoutIntegerOverflow() {
+        assertThatThrownBy(() -> client.getSimilar("EmbClass", EMB_SOURCE_IRI,
+                PageRequest.of(Integer.MAX_VALUE, 2), OLS_POSTGRES_CLIENT_EMBEDDING_MODEL))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Vector search offset");
+    }
+
+    @Test
     void getSimilarExcludesTheSourceEntityItselfFromResults() {
         Page<JsonElement> page = client.getSimilar("EmbClass", EMB_SOURCE_IRI, ANY_PAGEABLE, OLS_POSTGRES_CLIENT_EMBEDDING_MODEL);
 
@@ -214,6 +245,18 @@ class OlsPostgresClientEmbeddingIT {
     // ------------------------------------------------------------------
     // searchByVector
     // ------------------------------------------------------------------
+
+    @Test
+    void searchByVectorPagesOverRankedEntitiesAfterDeduplicatingTheirEmbeddings() {
+        List<Double> vector = List.of(1.0, 0.0, 0.0, 0.0);
+        var first = client.searchByVector("VecClass", vector, PageRequest.of(0, 1), OLS_POSTGRES_CLIENT_EMBEDDING_MODEL);
+        var second = client.searchByVector("VecClass", vector, PageRequest.of(1, 1), OLS_POSTGRES_CLIENT_EMBEDDING_MODEL);
+
+        assertThat(ids(first)).containsExactly(VEC_CLASS_A_ID);
+        assertThat(first.hasNext()).isTrue();
+        assertThat(ids(second)).containsExactly(VEC_CLASS_B_ID);
+        assertThat(second.hasNext()).isFalse();
+    }
 
     @Test
     void searchByVectorFourArgOverloadIncludesCurationsByDefault() {
