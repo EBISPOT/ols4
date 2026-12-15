@@ -300,7 +300,7 @@ public class ClassRepository {
     }
 
     public Page<JsonElement> searchByVector(String modelName, float[] vector, Pageable pageable, String lang, String ontologyId, JsonTransformOptions outputOpts, boolean includeCurations) {
-        if (ontologyId != null) {
+        if (ontologyId != null && !ontologyId.isEmpty()) {
             // Delegate to ontology-specific search with isDefiningOntology=true
             return searchByVectorInOntology(ontologyId, modelName, vector, pageable, lang, true, outputOpts, includeCurations);
         }
