@@ -1544,6 +1544,28 @@ public final class PostgresIntegrationTestSupport {
                     "hnswzero+hnswclass+" + iri, zero[1]);
         }
 
+        for (String type : List.of("OntologyProperty", "OntologyIndividual")) {
+            String ontology = "hnswtyped";
+            String prefix = ontology + "+" + type + "+http://example.org/";
+            for (String suffix : List.of("SYN", "A", "B", "ZERO")) {
+                String id = prefix + suffix;
+                insertMinimalEntity(connection, id, type, "http://example.org/" + suffix, ontology,
+                        false, true, suffix);
+            }
+            for (int i = 1; i <= 50; i++) {
+                insertEmbeddingNodeOfEntity(connection, embeddingColumn, type + "-syn-" + i, "LabelEmbedding",
+                        prefix + "SYN", "[4,3," + i / 1000.0 + ",0]");
+            }
+            insertEmbeddingNodeOfEntity(connection, embeddingColumn, type + "-a", "LabelEmbedding",
+                    prefix + "A", "[3,4,0,0]");
+            insertEmbeddingNodeOfEntity(connection, embeddingColumn, type + "-b", "LabelEmbedding",
+                    prefix + "B", "[0,1,0,0]");
+            insertEmbeddingNodeOfEntity(connection, embeddingColumn, type + "-zero", "LabelEmbedding",
+                    prefix + "ZERO", "[0,0,0,0]");
+            insertEmbeddingNodeOfEntity(connection, embeddingColumn, type + "-curation", "CurationEmbedding",
+                    prefix + "B", "[1,0,0,0]");
+        }
+
         try (Statement statement = connection.createStatement()) {
             statement.execute("CREATE INDEX idx_emb_olspgc_test_model_label ON ols_embedding_nodes USING hnsw (\""
                     + embeddingColumn + "\" vector_cosine_ops) WHERE type = 'LabelEmbedding'");

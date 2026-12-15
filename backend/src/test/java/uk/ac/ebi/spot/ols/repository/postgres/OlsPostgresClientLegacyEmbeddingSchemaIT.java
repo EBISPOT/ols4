@@ -10,6 +10,9 @@ import org.testcontainers.containers.PostgreSQLContainer;
 import uk.ac.ebi.spot.ols.testsupport.PostgresIntegrationTestSupport;
 import uk.ac.ebi.spot.ols.testsupport.PostgresIntegrationTestSupport.OlsPostgresClientRepositoryHandle;
 
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -78,6 +81,18 @@ class OlsPostgresClientLegacyEmbeddingSchemaIT {
                 "VecOntoClass", QUERY, ANY_PAGEABLE, OLS_POSTGRES_CLIENT_EMBEDDING_MODEL, "vectestonto", true, false);
 
         assertThat(ids(page)).containsExactly(VEC_ONTO_CLASS_DEFINING_ID);
+    }
+
+    @Test
+    void globalPropertySearchUsesTheEntityTypeOnTheOldLoaderSchema() throws SQLException {
+        String property = "vectest+vecproperty+http://example.org/VEC_PROPERTY_A";
+        try (Connection connection = container.createConnection("");
+             Statement statement = connection.createStatement()) {
+            statement.executeUpdate("UPDATE ols_entities SET type = 'OntologyProperty' WHERE id = '" + property + "'");
+        }
+
+        assertThat(ids(client.searchByVector("OntologyProperty", QUERY, ANY_PAGEABLE,
+                OLS_POSTGRES_CLIENT_EMBEDDING_MODEL, true))).containsExactly(property);
     }
 
     @Test
