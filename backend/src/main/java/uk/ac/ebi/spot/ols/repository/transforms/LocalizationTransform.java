@@ -54,15 +54,17 @@ public class LocalizationTransform {
 
         JsonObject res = new JsonObject();
         List<String> types = JsonHelper.getStrings(obj, "type");
-        boolean localizeMixedStringArrays = types.contains("ontology");
+        boolean isOntology = types.contains("ontology");
 
         for (String k : obj.keySet()) {
 
             if(k.equals("linkedEntities")) {
                 res.add(k, localizeLinkedEntities(obj.get(k).getAsJsonObject(), lang));
             } else {
-                JsonElement localized = localizeValueWithFallbacks(
-                        obj.get(k), lang, localizeMixedStringArrays);
+                boolean isRdfPredicate = k.indexOf(':') > 0
+                        && !k.startsWith("relatedTo+")
+                        && !k.startsWith("negativePropertyAssertion+");
+                JsonElement localized = localizeValueWithFallbacks(obj.get(k), lang, isOntology || isRdfPredicate);
 
                 if(localized != null)
                     res.add(k, localized);
