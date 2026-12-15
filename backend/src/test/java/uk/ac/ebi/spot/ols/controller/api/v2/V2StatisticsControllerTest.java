@@ -10,7 +10,10 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -48,8 +51,30 @@ class V2StatisticsControllerTest {
         assertEquals(4, statistics.numberOfClasses);
         assertEquals(2, statistics.numberOfIndividuals);
         assertEquals(1, statistics.numberOfProperties);
+
+        assertSame(statistics, controller.getStatistics().getBody());
         verify(searchClient).getLastModified();
         verify(searchClient).getCountsByField("type");
+    }
+
+    @Test
+    void doesNotKeepStatisticsWithoutALoadDate() throws Exception {
+        when(searchClient.getLastModified()).thenReturn(null, LAST_MODIFIED);
+        when(searchClient.getCountsByField("type")).thenReturn(Map.of("ontology", 4L));
+
+        assertNull(controller.getStatistics().getBody().lastModified);
+        assertEquals(LAST_MODIFIED, controller.getStatistics().getBody().lastModified);
+        verify(searchClient, times(2)).getLastModified();
+    }
+
+    @Test
+    void doesNotKeepStatisticsWithoutEntityCounts() throws Exception {
+        when(searchClient.getLastModified()).thenReturn(LAST_MODIFIED);
+        when(searchClient.getCountsByField("type")).thenReturn(Map.of(), Map.of("ontology", 4L));
+
+        assertEquals(0, controller.getStatistics().getBody().numberOfOntologies);
+        assertEquals(4, controller.getStatistics().getBody().numberOfOntologies);
+        verify(searchClient, times(2)).getCountsByField("type");
     }
 
     @Test

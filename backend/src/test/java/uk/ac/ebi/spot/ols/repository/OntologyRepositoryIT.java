@@ -79,6 +79,36 @@ class OntologyRepositoryIT {
     }
 
     @Test
+    void cachedCatalogueServesTheSamePagesAsPostgres() throws Exception {
+        JsonTransformOptions treeView = new JsonTransformOptions();
+        treeView.view = JsonTransformOptions.TreeView.tree;
+        JsonTransformOptions resolvedManchester = new JsonTransformOptions();
+        resolvedManchester.resolveReferences = true;
+        resolvedManchester.manchesterSyntax = true;
+        Map<String, Collection<String>> activeOnly = Map.of("isObsolete", List.of("false"));
+
+        for (String lang : List.of("en", "all")) {
+            for (JsonTransformOptions output : List.of(new JsonTransformOptions(), treeView, resolvedManchester)) {
+                for (int size : List.of(1, 2, 3, 50)) {
+                    // Every page, including the partial last page and past the end.
+                    for (int page = 0; page <= 4; page++) {
+                        PageRequest pageable = PageRequest.of(page, size);
+                        OlsFacetedResultsPage<JsonElement> cached = repository.find(
+                                pageable, lang, null, null, null, false, activeOnly, output);
+                        OlsFacetedResultsPage<JsonElement> direct = repository.queryPage(
+                                pageable, lang, null, null, null, false, activeOnly, output);
+
+                        String context = "lang=" + lang + " page=" + page + " size=" + size;
+                        assertThat(cached.getContent()).as(context).isEqualTo(direct.getContent());
+                        assertThat(cached.getTotalElements()).as(context).isEqualTo(direct.getTotalElements());
+                        assertThat(cached.facetFieldToCounts).as(context).isEqualTo(direct.facetFieldToCounts);
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     void appliesSupportedSortAndRejectsUnknownSortFields() throws Exception {
         OlsFacetedResultsPage<JsonElement> descending = find(
                 PageRequest.of(0, 20, Sort.by(Sort.Direction.DESC, "ontologyId")),

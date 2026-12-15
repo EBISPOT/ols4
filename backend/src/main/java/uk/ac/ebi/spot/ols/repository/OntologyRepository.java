@@ -2,6 +2,7 @@
 package uk.ac.ebi.spot.ols.repository;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.rest.webmvc.ResourceNotFoundException;
 import org.springframework.stereotype.Component;
@@ -41,12 +42,44 @@ public class OntologyRepository {
     @Autowired
     OlsPostgresClient postgresClient;
 
+    /** The filter the controller sends unless includeObsoleteEntities=true. */
+    private static final Map<String, Collection<String>> ACTIVE_ONLY = Map.of(IS_OBSOLETE.getText(), List.of("false"));
+
+    /** Most rows the catalogue load reads; prod has ~300 ontologies. */
+    static final int CATALOGUE_LOAD_LIMIT = 10_000;
+
+    // The untransformed list of active ontologies, kept for the life of the pod: ontologies only
+    // change with a dataload, and every dataload is followed by a pod restart.
+    private List<JsonElement> activeCatalogue;
 
     public OlsFacetedResultsPage<JsonElement> find(
             Pageable pageable, String lang, String search, String searchFields, String boostFields, boolean exactMatch, Map<String, Collection<String>> properties,
             JsonTransformOptions outputOpts) throws IOException {
 
         Validation.validateLang(lang);
+
+        if (isCatalogueListing(pageable, search, searchFields, boostFields, exactMatch, properties)) {
+            List<JsonElement> catalogue = activeCatalogue();
+            if (catalogue != null) {
+                return catalogueSlice(catalogue, pageable, lang, outputOpts);
+            }
+        }
+
+        return queryPage(pageable, lang, search, searchFields, boostFields, exactMatch, properties, outputOpts);
+    }
+
+    /** One page straight from Postgres, bypassing the catalogue cache. */
+    OlsFacetedResultsPage<JsonElement> queryPage(
+            Pageable pageable, String lang, String search, String searchFields, String boostFields, boolean exactMatch, Map<String, Collection<String>> properties,
+            JsonTransformOptions outputOpts) {
+
+        return searchClient.searchPaginated(buildQuery(search, searchFields, boostFields, exactMatch, properties), pageable)
+                .map(e -> JsonTransformer.transformJson(e, lang, outputOpts))
+                ;
+    }
+
+    private static OlsSearchQuery buildQuery(
+            String search, String searchFields, String boostFields, boolean exactMatch, Map<String, Collection<String>> properties) {
 
         if(search != null && searchFields == null) {
             searchFields = LABEL.getText() + "^100 ontologyId^100 " + DEFINITION.getText();
@@ -60,10 +93,39 @@ public class OntologyRepository {
         SearchFieldsParser.addSearchFieldsToQuery(query, searchFields);
         SearchFieldsParser.addBoostFieldsToQuery(query, boostFields);
         DynamicFilterParser.addDynamicFiltersToQuery(query, properties);
+        return query;
+    }
 
-        return searchClient.searchPaginated(query, pageable)
-                .map(e -> JsonTransformer.transformJson(e, lang, outputOpts))
-                ;
+    /** A plain listing of active ontologies, ordered by id; anything else could change the rows or their order. */
+    private static boolean isCatalogueListing(
+            Pageable pageable, String search, String searchFields, String boostFields, boolean exactMatch,
+            Map<String, Collection<String>> properties) {
+        return pageable.isPaged() && pageable.getSort().isUnsorted()
+                && search == null && searchFields == null && boostFields == null && !exactMatch
+                && ACTIVE_ONLY.equals(properties);
+    }
+
+    /** Loads on first use, one request at a time; null, and loaded again next time, if the load is empty or cut short. */
+    private synchronized List<JsonElement> activeCatalogue() {
+        if (activeCatalogue == null) {
+            OlsFacetedResultsPage<JsonElement> loaded = searchClient.searchPaginated(
+                    buildQuery(null, null, null, false, ACTIVE_ONLY), PageRequest.of(0, CATALOGUE_LOAD_LIMIT));
+            if (!loaded.isEmpty() && loaded.getNumberOfElements() == loaded.getTotalElements()) {
+                activeCatalogue = loaded.getContent();
+            }
+        }
+        return activeCatalogue;
+    }
+
+    private static OlsFacetedResultsPage<JsonElement> catalogueSlice(
+            List<JsonElement> catalogue, Pageable pageable, String lang, JsonTransformOptions outputOpts) {
+        // No copy needed: JsonTransformer builds new objects and arrays and never changes its input.
+        List<JsonElement> content = catalogue.stream()
+                .skip(pageable.getOffset())
+                .limit(pageable.getPageSize())
+                .map(row -> JsonTransformer.transformJson(row, lang, outputOpts))
+                .toList();
+        return new OlsFacetedResultsPage<>(content, new LinkedHashMap<>(), pageable, catalogue.size());
     }
 
     public Map<String, List<V2Entity>> getGroupedByField(
