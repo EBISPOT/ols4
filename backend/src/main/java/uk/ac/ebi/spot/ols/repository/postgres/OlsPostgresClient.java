@@ -884,7 +884,7 @@ public class OlsPostgresClient {
 
             List<ScoredId> candidates;
             if (ontologyId == null) {
-                candidates = approximateNearestInScope(dsl, emb, embedding, vecLiteral, scope, limit);
+                candidates = approximateNearestInScope(dsl, emb, embedding, vecLiteral, scope, limit, limit);
             } else {
                 // Counted from the scope index alone, and no further than is needed to choose.
                 long exactScanMax = Math.max(exactScanMaxVectors, 0);
@@ -897,7 +897,8 @@ public class OlsPostgresClient {
                 } else if (ranksExactly(vectorsInScope, exactScanMax, hnswIterativeScans(dsl))) {
                     candidates = exactNearestInScope(dsl, emb, embedding, vecLiteral, scope, limit);
                 } else {
-                    candidates = approximateNearestInScope(dsl, emb, embedding, vecLiteral, scope, limit);
+                    long initialRows = Math.max((long) limit * HNSW_ROWS_PER_RESULT, HNSW_MIN_ROWS);
+                    candidates = approximateNearestInScope(dsl, emb, embedding, vecLiteral, scope, limit, initialRows);
                 }
             }
             for (ScoredId candidate : candidates) {
@@ -966,9 +967,9 @@ public class OlsPostgresClient {
      *
      * <p>An entity usually has several embedding rows (its label and each synonym) and they tend to
      * be close to one another, so filling a page of {@code limit} entities takes more than
-     * {@code limit} rows. The row limit starts at a small multiple of the page size and is widened
-     * if those rows turn out to belong to too few entities. A widened scan revisits pages the
-     * previous one has just read, so it costs little beyond the extra distance it covers.
+     * {@code limit} rows. Ontology searches start at a multiple of the page size, while global
+     * typed searches start at the page size to avoid reading many more rare rows than requested.
+     * If duplicate IDs leave too few entities, the limit widens to at least the usual scan floor.
      *
      * <p>What comes back is the index's answer, not the exact one. It is close to exact when the
      * query is about what the ontology is about. The further the query is from the ontology, the
@@ -977,10 +978,9 @@ public class OlsPostgresClient {
      * or empty.
      */
     private List<ScoredId> approximateNearestInScope(DSLContext dsl, Table<?> emb, Field<Object> embedding, String vecLiteral,
-            Condition scope, int limit) {
+            Condition scope, int limit, long rowLimit) {
         Field<Double> distance = vectorDistance(embedding, vecLiteral).as("dist");
 
-        long rowLimit = Math.max((long) limit * HNSW_ROWS_PER_RESULT, HNSW_MIN_ROWS);
         for (int widenings = 0; ; widenings++) {
             List<ScoredId> nearestRows = scoredIds(fetchWithLocalSettings(dsl,
                     DSL.select(field("emb", "entity_id", String.class).as("id"), distance)
@@ -997,7 +997,7 @@ public class OlsPostgresClient {
                     || nearestRows.stream().map(ScoredId::id).distinct().count() >= limit) {
                 return nearestRows;
             }
-            rowLimit *= HNSW_ROW_LIMIT_GROWTH;
+            rowLimit = Math.max(HNSW_MIN_ROWS, rowLimit * HNSW_ROW_LIMIT_GROWTH);
         }
     }
 
