@@ -88,7 +88,7 @@ public class V1TermRepository {
 
     public Page<V1Term> getRelated(String ontologyId, String iri, String lang, String relation, Pageable pageable) {
 
-        return this.postgresClient.getRelatedTo(ontologyId + "+class+" + iri, Map.of(), pageable)
+        return this.postgresClient.getRelatedTo(ontologyId + "+class+" + iri, relation, pageable)
                 .map(record -> V1TermMapper.mapTerm(record, lang));
     }
 

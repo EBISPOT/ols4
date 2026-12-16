@@ -21,7 +21,9 @@ import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Component;
+import uk.ac.ebi.spot.ols.JsonHelper;
 import uk.ac.ebi.spot.ols.controller.api.exception.ResourceNotFoundException;
+import uk.ac.ebi.spot.ols.repository.transforms.RemoveReificationTransform;
 import uk.ac.ebi.spot.ols.service.PostgresClient;
 
 import java.sql.Connection;
@@ -31,6 +33,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
+import static uk.ac.ebi.ols.shared.DefinedFields.RELATED_TO;
 import static uk.ac.ebi.spot.ols.repository.postgres.JooqSupport.INFORMATION_SCHEMA_COLUMNS;
 import static uk.ac.ebi.spot.ols.repository.postgres.JooqSupport.OLS_EMBEDDING_NODES;
 import static uk.ac.ebi.spot.ols.repository.postgres.JooqSupport.OLS_ENTITIES;
@@ -412,11 +415,20 @@ public class OlsPostgresClient {
         return lookupArrayTargets(id, "related_to", nodeProps, pageable);
     }
 
+    public Page<JsonElement> getRelatedTo(String id, String propertyIri, Pageable pageable) {
+        return lookupArrayTargets(id, "related_to", Map.of(), pageable, propertyIri);
+    }
+
     public Page<JsonElement> getRelatedFrom(String id, Map<String, String> nodeProps, Pageable pageable) {
         return lookupArraySources(id, "related_to", nodeProps, pageable, null, null);
     }
 
     private Page<JsonElement> lookupArrayTargets(String id, String column, Map<String, String> nodeProps, Pageable pageable) {
+        return lookupArrayTargets(id, column, nodeProps, pageable, null);
+    }
+
+    private Page<JsonElement> lookupArrayTargets(String id, String column, Map<String, String> nodeProps,
+            Pageable pageable, String propertyIri) {
         try (Connection conn = postgresClient.getConnection()) {
             DSLContext dsl = postgresClient.dsl(conn);
             Table<?> e1 = OLS_ENTITIES.as("e1");
@@ -429,21 +441,34 @@ public class OlsPostgresClient {
             Field<String> e2OntologyId = field("e2", "ontology_id", String.class);
             Field<byte[]> e2Json = field("e2", "_json", byte[].class);
 
-            Condition where = e1Id.eq(id)
-                    .and(arrayContains(e1Targets, e2Iri))
-                    .and(e2OntologyId.eq(e1OntologyId))
-                    .and(buildNodePropCondition("e2", nodeProps));
+            Condition targets = arrayContains(e1Targets, e2Iri);
+            if (propertyIri != null) {
+                byte[] source = dsl.select(ENTITY_JSON).from(OLS_ENTITIES).where(ENTITY_ID.eq(id)).fetchOne(ENTITY_JSON);
+                if (source == null) return Page.empty(pageable);
+                JsonObject sourceJson = JsonParser.parseString(PostgresClient.decompressJson(source)).getAsJsonObject();
+                String[] targetIris = JsonHelper.getObjects(sourceJson, RELATED_TO.getText()).stream()
+                        .map(entry -> entry.has("property") ? entry : RemoveReificationTransform.transform(entry))
+                        .filter(JsonElement::isJsonObject)
+                        .map(JsonElement::getAsJsonObject)
+                        .filter(entry -> propertyIri.equals(JsonHelper.getString(entry, "property")))
+                        .map(entry -> JsonHelper.getString(entry, "value"))
+                        .filter(Objects::nonNull)
+                        .toArray(String[]::new);
+                targets = arrayContains(DSL.val(targetIris), e2Iri);
+            }
+            Condition join = targets.and(e2OntologyId.eq(e1OntologyId));
+            Condition where = e1Id.eq(id).and(buildNodePropCondition("e2", nodeProps));
 
             long count = Optional.ofNullable(dsl.selectCount()
                             .from(e1)
-                            .join(e2).on(arrayContains(e1Targets, e2Iri).and(e2OntologyId.eq(e1OntologyId)))
-                            .where(e1Id.eq(id).and(buildNodePropCondition("e2", nodeProps)))
+                            .join(e2).on(join)
+                            .where(where)
                             .fetchOne(0, Long.class))
                     .orElse(0L);
 
             var records = dsl.select(e2Json)
                     .from(e1)
-                    .join(e2).on(arrayContains(e1Targets, e2Iri).and(e2OntologyId.eq(e1OntologyId)))
+                    .join(e2).on(join)
                     .where(where)
                     .orderBy(e2Iri.asc())
                     .offset(pageable.getOffset())
