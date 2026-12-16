@@ -164,29 +164,39 @@ class LocalizationTransformTest {
     }
 
     @Test
-    void entityMixedStringArraysKeepExistingFallbackBehavior() {
+    void entityPredicateArraysPreserveUntaggedLiteralsBesideIris() {
+        String predicate = "http://www.w3.org/2000/01/rdf-schema#seeAlso";
         JsonElement entity = json("""
                 {
                   "type": ["entity", "property"],
                   "http://www.w3.org/2000/01/rdf-schema#seeAlso": [
                     "http://example.org/resource-one",
                     "http://example.org/resource-two",
-                    {"type": ["literal"], "value": "http://example.org/default-literal"}
-                  ]
-                }
-                """);
-
-        JsonElement expected = json("""
-                {
-                  "type": ["entity", "property"],
-                  "http://www.w3.org/2000/01/rdf-schema#seeAlso": [
+                    {"type": ["literal"], "value": "http://example.org/default-literal"},
+                    {"type": ["literal"], "lang": "fr", "value": "Voir aussi"}
+                  ],
+                  "negativePropertyAssertion+http://example.org/property": [
                     "http://example.org/resource-one",
-                    "http://example.org/resource-two"
+                    {"type": ["literal"], "value": "Default literal"}
                   ]
                 }
                 """);
 
-        assertEquals(expected, LocalizationTransform.transform(entity, "en"));
+        var localized = LocalizationTransform.transform(entity, "en").getAsJsonObject();
+        assertEquals(json("""
+                [
+                  "http://example.org/resource-one",
+                  "http://example.org/resource-two",
+                  {"type": ["literal"], "value": "http://example.org/default-literal"}
+                ]
+                """), localized.get(predicate));
+        assertEquals(json("""
+                ["http://example.org/resource-one"]
+                """), localized.get("negativePropertyAssertion+http://example.org/property"));
+
+        assertEquals(json("""
+                ["http://example.org/resource-one", "http://example.org/resource-two", "Voir aussi"]
+                """), LocalizationTransform.transform(entity, "fr").getAsJsonObject().get(predicate));
     }
 
     @Test

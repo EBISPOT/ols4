@@ -1159,7 +1159,8 @@
     ],
     "http://www.w3.org/2000/01/rdf-schema#seeAlso": [
       "http://ontologydesignpatterns.org/wiki/Community:Parts_and_Collections",
-      "http://ontologydesignpatterns.org/wiki/Submissions:PartOf"
+      "http://ontologydesignpatterns.org/wiki/Submissions:PartOf",
+      "http://www.obofoundry.org/ro/#OBO_REL:part_of"
     ],
     "http://www.w3.org/2002/07/owl#inverseOf": "http://purl.obolibrary.org/obo/BFO_0000051",
     "imported": false,
