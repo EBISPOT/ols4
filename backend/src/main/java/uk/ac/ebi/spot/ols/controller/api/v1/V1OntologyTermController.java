@@ -52,9 +52,6 @@ public class V1OntologyTermController {
     V1TermAssembler termAssembler;
 
     @Autowired
-    V1PreferredRootTermAssembler preferredRootTermAssembler;
-
-    @Autowired
     V1JsTreeRepository jsTreeRepository;
 
     @Autowired
@@ -157,7 +154,7 @@ public class V1OntologyTermController {
 
     @RequestMapping(path = "/{onto}/terms/preferredRoots", produces = {MediaType.APPLICATION_JSON_VALUE,
         MediaTypes.HAL_JSON_VALUE}, method = RequestMethod.GET)
-    HttpEntity<PagedModel<V1Term>> getPreferredRoots(
+    HttpEntity<PagedModel<EntityModel<V1Term>>> getPreferredRoots(
             @PathVariable("onto")
             @Parameter(name = "onto",
                     description = "The ID of the ontology. For example for Data Use Ontology, the ID is duo.",
@@ -166,7 +163,7 @@ public class V1OntologyTermController {
               boolean includeObsoletes,
             @RequestParam(value = "lang", required = false, defaultValue = "en") String lang,
             @Parameter(hidden = true)Pageable pageable,
-            @Parameter(hidden = true) PagedResourcesAssembler assembler
+            @Parameter(hidden = true) PagedResourcesAssembler<V1Term> assembler
     ) throws ResourceNotFoundException {
         ontologyId = ontologyId.toLowerCase();
 
@@ -175,7 +172,7 @@ public class V1OntologyTermController {
 
         if (preferredRoots == null)
           throw new ResourceNotFoundException("No preferred roots could be found for " + ontologyId);
-        return new ResponseEntity<>(assembler.toModel(preferredRoots, preferredRootTermAssembler),
+        return new ResponseEntity<>(assembler.toModel(preferredRoots, termAssembler::toModelWithRootJsTree),
             HttpStatus.OK);
     }
 
@@ -200,7 +197,7 @@ public class V1OntologyTermController {
         if (term == null) throw  new ResourceNotFoundException("No term with id " + decoded +
             " in " + ontologyId);
 
-        return new ResponseEntity<>( termAssembler.toModel(term), HttpStatus.OK);
+        return new ResponseEntity<>(termAssembler.toModelWithRootJsTree(term), HttpStatus.OK);
     }
 
     @RequestMapping(path = "/{onto}/terms/{iri}/parents", produces = {MediaType.APPLICATION_JSON_VALUE,

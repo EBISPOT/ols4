@@ -1,9 +1,11 @@
 package uk.ac.ebi.spot.ols.controller.api.v1;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.data.domain.PageRequest;
@@ -51,7 +53,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @ContextConfiguration(classes = {
         V1OntologyTermController.class,
         V1TermAssembler.class,
-        V1PreferredRootTermAssembler.class,
         GlobalExceptionHandler.class,
         WebConfig.class
 })
@@ -402,6 +403,32 @@ class V1OntologyTermControllerWIT {
         mockMvc.perform(get(PREFERRED_ROOTS_URI).param("includeObsoletes", "true"))
                 .andExpect(status().isOk());
         verify(termRepository).getPreferredRootTerms("efo", true, "en", PageRequest.of(0, 50));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void preferredRootLinksMatchTermDetail(boolean isRoot) throws Exception {
+        V1Term preferredRoot = term("en");
+        preferredRoot.isRoot = isRoot;
+        // The preferred flag and the presence of parents are independent.
+        preferredRoot.isPreferredRoot = !isRoot;
+        Pageable pageable = PageRequest.of(0, 50);
+        when(termRepository.getPreferredRootTerms("efo", false, "en", pageable))
+                .thenReturn(new OlsFacetedResultsPage<>(List.of(preferredRoot), Map.of(), pageable, 1));
+        when(termRepository.findByOntologyAndIri("efo", TERM_IRI, "en"))
+                .thenReturn(preferredRoot);
+
+        ObjectMapper mapper = new ObjectMapper();
+        var detail = mockMvc.perform(get(TERM_URI))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$._links.jstree.href", endsWith("/jstree")))
+                .andReturn();
+        var list = mockMvc.perform(get(PREFERRED_ROOTS_URI)).andExpect(status().isOk()).andReturn();
+        var detailLinks = mapper.readTree(detail.getResponse().getContentAsString()).path("_links");
+        var listLinks = mapper.readTree(list.getResponse().getContentAsString())
+                .at("/_embedded/terms/0/_links");
+        assertEquals(!isRoot, detailLinks.has("parents"));
+        assertEquals(detailLinks, listLinks);
     }
 
     @Test

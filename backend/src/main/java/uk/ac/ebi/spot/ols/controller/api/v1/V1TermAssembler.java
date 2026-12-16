@@ -26,6 +26,14 @@ public class V1TermAssembler implements RepresentationModelAssembler<V1Term, Ent
 
     @Override
     public EntityModel<V1Term> toModel(V1Term term) {
+        return toModel(term, false);
+    }
+
+    EntityModel<V1Term> toModelWithRootJsTree(V1Term term) {
+        return toModel(term, true);
+    }
+
+    private EntityModel<V1Term> toModel(V1Term term, boolean includeRootJsTree) {
         EntityModel<V1Term> resource = EntityModel.of(term);
         String id = UriUtils.encode(term.iri, "UTF-8");
         final WebMvcLinkBuilder lb = WebMvcLinkBuilder.linkTo(
@@ -38,6 +46,9 @@ public class V1TermAssembler implements RepresentationModelAssembler<V1Term, Ent
             resource.add(lb.slash("ancestors").withRel("ancestors"));
             resource.add(lb.slash("hierarchicalParents").withRel("hierarchicalParents"));
             resource.add(lb.slash("hierarchicalAncestors").withRel("hierarchicalAncestors"));
+        }
+
+        if (!term.isRoot || includeRootJsTree) {
             resource.add(lb.slash("jstree").withRel("jstree"));
         }
 

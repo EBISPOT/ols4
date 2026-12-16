@@ -109,7 +109,6 @@ class V1OntologyTermControllerIT {
         controller.jsTreeRepository = repositories.jsTreeRepository();
         controller.graphRepository = repositories.graphRepository();
         controller.termAssembler = new V1TermAssembler();
-        controller.preferredRootTermAssembler = new V1PreferredRootTermAssembler();
 
         HateoasPageableHandlerMethodArgumentResolver pageableResolver =
                 new HateoasPageableHandlerMethodArgumentResolver();

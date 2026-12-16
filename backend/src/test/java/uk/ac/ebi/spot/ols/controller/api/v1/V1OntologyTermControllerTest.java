@@ -41,7 +41,6 @@ class V1OntologyTermControllerTest {
     private V1JsTreeRepository jsTreeRepository;
     private V1GraphRepository graphRepository;
     private V1TermAssembler termAssembler;
-    private V1PreferredRootTermAssembler preferredRootTermAssembler;
     private PagedResourcesAssembler<V1Term> termResourcesAssembler;
     private Pageable pageable;
 
@@ -52,14 +51,12 @@ class V1OntologyTermControllerTest {
         jsTreeRepository = mock(V1JsTreeRepository.class);
         graphRepository = mock(V1GraphRepository.class);
         termAssembler = mock(V1TermAssembler.class);
-        preferredRootTermAssembler = mock(V1PreferredRootTermAssembler.class);
         termResourcesAssembler = mock(PagedResourcesAssembler.class);
         pageable = PageRequest.of(1, 7);
 
         controller = new V1OntologyTermController();
         ReflectionTestUtils.setField(controller, "termRepository", termRepository);
         controller.termAssembler = termAssembler;
-        controller.preferredRootTermAssembler = preferredRootTermAssembler;
         controller.jsTreeRepository = jsTreeRepository;
         controller.graphRepository = graphRepository;
     }
@@ -176,7 +173,7 @@ class V1OntologyTermControllerTest {
                 "efo", "http://example.org/EFO_1001", "en"))
                 .thenReturn(term());
         EntityModel<V1Term> assembled = EntityModel.of(term());
-        when(termAssembler.toModel(org.mockito.ArgumentMatchers.any())).thenReturn(assembled);
+        when(termAssembler.toModelWithRootJsTree(org.mockito.ArgumentMatchers.any())).thenReturn(assembled);
 
         var response = controller.getTerm(
                 "EFO", "http%3A%2F%2Fexample.org%2FEFO_1001", "en");
