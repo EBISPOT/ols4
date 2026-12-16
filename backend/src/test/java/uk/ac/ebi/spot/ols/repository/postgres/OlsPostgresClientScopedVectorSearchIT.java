@@ -6,6 +6,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -78,7 +79,9 @@ class OlsPostgresClientScopedVectorSearchIT {
 
     @BeforeAll
     static void setUpDatabase() {
-        container = PostgresIntegrationTestSupport.newContainer();
+        // Prefer a distance-ordered index plan even for this small integration fixture.
+        container = PostgresIntegrationTestSupport.newContainer()
+                .withCommand("postgres", "-c", "enable_sort=off", "-c", "jit=off");
         container.start();
         PostgresIntegrationTestSupport.initializeOlsPostgresClientScopedVectorSearchDatabase(container);
         handle = PostgresIntegrationTestSupport.createOlsPostgresClientRepositories(container);
@@ -228,6 +231,31 @@ class OlsPostgresClientScopedVectorSearchIT {
 
         assertThat(ids(atTheLimit)).containsExactly(ZERO_A, ZERO_Z);
         assertThat(ids(overTheLimit)).containsExactly(ZERO_A);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"OntologyProperty", "OntologyIndividual"})
+    void globalTypedSearchFillsThePagePastCloserRowsOfOtherTypesAndDuplicateRows(String type) {
+        String prefix = "hnswtyped+" + type + "+http://example.org/";
+        String curated = "hnswtyped2+" + type + "+http://example.org/B";
+        PageRequest firstThree = PageRequest.of(0, 3);
+
+        assertThat(ids(client.searchByVector(type, QUERY, firstThree, OLS_POSTGRES_CLIENT_EMBEDDING_MODEL, false)))
+                .containsExactly(prefix + "SYN", prefix + "A", curated);
+        assertThat(ids(client.searchByVector(type, QUERY, firstThree, OLS_POSTGRES_CLIENT_EMBEDDING_MODEL, true)))
+                .containsExactly(curated, prefix + "SYN", prefix + "A");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"OntologyProperty", "OntologyIndividual"})
+    void globalTypedSearchIncludesVectorsAbsentFromTheCosineIndex(String type) {
+        String prefix = "hnswtyped+" + type + "+http://example.org/";
+        // The fourth entity's vector is all zeros and is absent from the cosine HNSW index.
+        Page<JsonElement> page = client.searchByVector(type, QUERY, PageRequest.of(0, 4),
+                OLS_POSTGRES_CLIENT_EMBEDDING_MODEL, true);
+
+        assertThat(ids(page)).containsExactly("hnswtyped2+" + type + "+http://example.org/B",
+                prefix + "SYN", prefix + "A", prefix + "ZERO");
     }
 
     @Test

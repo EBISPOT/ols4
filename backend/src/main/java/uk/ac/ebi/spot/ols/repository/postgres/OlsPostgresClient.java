@@ -689,14 +689,21 @@ public class OlsPostgresClient {
         boolean filterByType = hasConcreteEntityType(type);
         int candidateLimit = nearestNeighborCandidateLimit(limit, filterByType, false);
         String vecLiteral = vectorLiteral(vector);
+        boolean rareType = "OntologyProperty".equals(type) || "OntologyIndividual".equals(type);
 
         try (Connection conn = postgresClient.getConnection()) {
             DSLContext dsl = postgresClient.dsl(conn);
-            Select<Record2<String, Double>> candidates =
-                    fetchVectorCandidatesSelect(dsl, embeddingColumn, vecLiteral, LABEL_EMBEDDING, filterByType ? type : null, candidateLimit);
+            if (rareType && embeddingNodesCarryScope(dsl)) {
+                return toVectorSearchPage(dsl, nearestEntitiesOfType(dsl, embeddingColumn, vecLiteral,
+                        type, includeCurations, limit), pageable);
+            }
+
+            // Old loader tables can still rank these sparse types exactly by joining on entity ID.
+            Select<Record2<String, Double>> candidates = fetchVectorCandidatesSelect(dsl, embeddingColumn,
+                    vecLiteral, LABEL_EMBEDDING, filterByType ? type : null, candidateLimit, rareType);
             if (includeCurations) {
-                candidates = candidates.unionAll(
-                        fetchVectorCandidatesSelect(dsl, embeddingColumn, vecLiteral, CURATION_EMBEDDING, filterByType ? type : null, candidateLimit));
+                candidates = candidates.unionAll(fetchVectorCandidatesSelect(dsl, embeddingColumn,
+                        vecLiteral, CURATION_EMBEDDING, filterByType ? type : null, candidateLimit, rareType));
             }
 
             return toVectorSearchPage(dsl, nearestEntities(dsl, candidates, limit), pageable);
@@ -748,7 +755,7 @@ public class OlsPostgresClient {
     }
 
     private Select<Record2<String, Double>> fetchVectorCandidatesSelect(DSLContext dsl, String embeddingColumn, String vecLiteral,
-            String embeddingType, String entityType, int candidateLimit) {
+            String embeddingType, String entityType, int candidateLimit, boolean exact) {
         Table<?> emb = OLS_EMBEDDING_NODES.as("emb");
         Table<?> en = OLS_ENTITIES.as("en");
         Field<Object> embedding = field("emb", embeddingColumn, Object.class);
@@ -760,12 +767,37 @@ public class OlsPostgresClient {
             where = where.and(field("en", "type", String.class).eq(entityType));
         }
 
-        return dsl.select(field("en", "id", String.class).as("id"), distance)
+        var candidates = dsl.select(field("en", "id", String.class).as("id"), distance)
                 .from(emb)
                 .join(en).on(field("en", "id", String.class).eq(field("emb", "entity_id", String.class)))
-                .where(where)
-                .orderBy(distance.asc())
-                .limit(candidateLimit);
+                .where(where);
+        return exact ? candidates.offset(DSL.inline(0)) : candidates.orderBy(distance.asc()).limit(candidateLimit);
+    }
+
+    /**
+     * Rank global sparse types exactly, with one scan of the ontology-leading embedding scope
+     * index per ontology. The lateral subquery keeps PostgreSQL from scanning the whole table
+     * or walking a global HNSW index dominated by other types.
+     */
+    private List<ScoredId> nearestEntitiesOfType(DSLContext dsl, String embeddingColumn, String vecLiteral,
+            String entityType, boolean includeCurations, int limit) {
+        Table<?> ontologies = OLS_ENTITIES.as("ont");
+        Table<?> emb = OLS_EMBEDDING_NODES.as("emb");
+        Field<Object> embedding = field("emb", embeddingColumn, Object.class);
+        List<String> embeddingTypes = includeCurations
+                ? List.of(LABEL_EMBEDDING, CURATION_EMBEDDING) : List.of(LABEL_EMBEDDING);
+        Condition scope = field("emb", "ontology_id", String.class).eq(field("ont", "ontology_id", String.class))
+                .and(field("emb", "type", String.class).in(embeddingTypes))
+                .and(field("emb", "entity_type", String.class).eq(entityType))
+                .and(embedding.isNotNull());
+
+        var vectors = DSL.lateral(DSL.select(field("emb", "entity_id", String.class).as("id"),
+                        vectorDistance(embedding, vecLiteral).as("dist"))
+                .from(emb).where(scope).offset(DSL.inline(0))).as("vectors");
+        var candidates = dsl.select(field("vectors", "id", String.class), field("vectors", "dist", Double.class))
+                .from(ontologies).crossJoin(vectors)
+                .where(field("ont", "type", String.class).eq("Ontology"));
+        return nearestEntities(dsl, candidates, limit);
     }
 
     private Select<Record2<String, Double>> fetchVectorCandidatesInOntologySelect(DSLContext dsl, String embeddingColumn, String vecLiteral,
