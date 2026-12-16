@@ -86,6 +86,9 @@ class V2LLMControllerIT {
     /** Wired with the real, unconfigured {@code EmbeddingServiceClient} bean. */
     private static MockMvc mockMvcWithRealEmbeddingClient;
 
+    /** As {@link #mockMvc}, for a deployment whose default embedding model is the fixture's. */
+    private static MockMvc mockMvcWithTheFixtureModelAsDefault;
+
     @BeforeAll
     static void setUpApplicationPath() {
         PostgresIntegrationTestSupport.initializeV2LLMDatabase(POSTGRES);
@@ -103,6 +106,19 @@ class V2LLMControllerIT {
                 new FixedVectorEmbeddingServiceClient(new float[] {1.0f, 0.0f, 0.0f, 0.0f});
         mockMvc = org.springframework.test.web.servlet.setup.MockMvcBuilders
                 .standaloneSetup(controllerWithFakeEmbeddingClient)
+                .setControllerAdvice(new GlobalExceptionHandler())
+                .setCustomArgumentResolvers(pageableResolver)
+                .build();
+
+        V2LLMController controllerWithTheFixtureModelAsDefault = new V2LLMController();
+        controllerWithTheFixtureModelAsDefault.classRepository = repositoryHandle.classRepository();
+        controllerWithTheFixtureModelAsDefault.propertyRepository = repositoryHandle.propertyRepository();
+        controllerWithTheFixtureModelAsDefault.postgresClient = repositoryHandle.olsPostgresClient();
+        controllerWithTheFixtureModelAsDefault.embeddingServiceClient =
+                new FixedVectorEmbeddingServiceClient(new float[] {1.0f, 0.0f, 0.0f, 0.0f});
+        controllerWithTheFixtureModelAsDefault.defaultEmbeddingModel = MODEL;
+        mockMvcWithTheFixtureModelAsDefault = org.springframework.test.web.servlet.setup.MockMvcBuilders
+                .standaloneSetup(controllerWithTheFixtureModelAsDefault)
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .setCustomArgumentResolvers(pageableResolver)
                 .build();
@@ -137,7 +153,18 @@ class V2LLMControllerIT {
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
                 .andExpect(jsonPath("$.length()").value(1))
                 .andExpect(jsonPath("$[0].model").value(MODEL))
-                .andExpect(jsonPath("$[0].can_embed").value(false));
+                .andExpect(jsonPath("$[0].can_embed").value(false))
+                // the built-in default model has no embeddings_<model> column here: no default
+                .andExpect(jsonPath("$[0].is_default").value(false));
+    }
+
+    @Test
+    void llmModelsMarksTheDeploymentsDefaultModelThroughRealPostgres() throws Exception {
+        mockMvcWithTheFixtureModelAsDefault.perform(get("/api/v2/llm_models"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].model").value(MODEL))
+                .andExpect(jsonPath("$[0].is_default").value(true));
     }
 
     // ------------------------------------------------------------------
@@ -206,6 +233,31 @@ class V2LLMControllerIT {
                 .andExpect(jsonPath("$.elements[2].score").value(0.8))
                 .andExpect(jsonPath("$.elements[3].iri").value(EFO_0002))
                 .andExpect(jsonPath("$.elements[3].score").value(0.5));
+    }
+
+    @Test
+    void searchEntitiesByTextUsesTheDeploymentsDefaultModelWhenNoneIsGivenThroughRealPostgres() throws Exception {
+        mockMvcWithTheFixtureModelAsDefault.perform(get("/api/v2/entities/llm_search")
+                        .param("q", "liver"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.numElements").value(4))
+                .andExpect(jsonPath("$.elements[0].iri").value(EFO_0001))
+                .andExpect(jsonPath("$.elements[0].score").value(1.0));
+    }
+
+    @Test
+    void searchEntitiesByTextRefusesASearchThatNamesNoModelWhenThisOlsLacksTheDefaultModel() throws Exception {
+        // The built-in default model is not among the embeddings_<model> columns of this database
+        // (getEmbeddingModels() reads them from the real information_schema): the search is
+        // refused before anything is embedded, as it was when the model parameter was required.
+        mockMvc.perform(get("/api/v2/entities/llm_search")
+                        .param("q", "liver"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.message").value(
+                        "No embedding model was given, and this OLS has no default embedding model. "
+                                + "It has embeddings for: " + MODEL));
     }
 
     @Test

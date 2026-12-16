@@ -9,4 +9,6 @@ postgres:
   secretName: ""
   secretKey: "password"
 
-
+# The embedding model the API and the MCP tools use when a request names none
+# (OLS_EMBEDDING_DEFAULT_MODEL). One of the models /api/v2/llm_models lists, or "" for no default.
+embeddingDefaultModel: "harrier-oss-v1-27b_pca512"

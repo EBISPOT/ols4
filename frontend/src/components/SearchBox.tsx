@@ -566,7 +566,11 @@ export default function SearchBox({
                 onChange={(e) => handleModelChange(e.target.value)}
               >
                 <MenuItem key="lexical" value="lexical">Lexical</MenuItem>
-                {availableModels.filter((model) => model.can_embed).map((model) => (
+                {availableModels
+                  .filter((model) => model.can_embed)
+                  // this OLS's default embedding model first
+                  .sort((a, b) => Number(!!b.is_default) - Number(!!a.is_default))
+                  .map((model) => (
                   <MenuItem key={model.model} value={model.model}>
                     {model.model === "lexical" ? "Lexical" : model.model}
                   </MenuItem>

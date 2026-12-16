@@ -5,6 +5,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springdoc.core.annotations.ParameterObject;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Pageable;
 import uk.ac.ebi.spot.ols.config.EmbeddingDefaults;
 import uk.ac.ebi.spot.ols.controller.api.exception.ResourceNotFoundException;
@@ -55,9 +56,12 @@ public class V2LLMController {
     @Autowired
     OlsPostgresClient postgresClient;
 
+    @Value(EmbeddingDefaults.DEFAULT_MODEL_PROPERTY)
+    String defaultEmbeddingModel = EmbeddingDefaults.DEFAULT_MODEL;
+
     @RequestMapping(path = "/llm_models", produces = {MediaType.APPLICATION_JSON_VALUE }, method = RequestMethod.GET)
     @Parameter(name = "llm_models",
-            description = "Returns a list of embedding models, indicating which can be used for embedding (via the embedding service) and which only have pre-computed embeddings stored in the database")
+            description = "Returns a list of embedding models, indicating which can be used for embedding (via the embedding service) and which only have pre-computed embeddings stored in the database, and which one is used when a request names no model (is_default; none if this OLS has no default)")
     public HttpEntity<List<Map<String, Object>>> getLLMModels() throws IOException {
         // Get models from embedding service (for determining which can do live embedding)
         List<String> embeddingServiceModels = embeddingServiceClient.getAvailableModels();
@@ -66,12 +70,16 @@ public class V2LLMController {
         // Get models from Postgres (only these are usable for similarity search)
         List<String> embeddingModels = postgresClient.getEmbeddingModels();
         
+        // The model used when a request names none: the deployment's default, if this OLS has it
+        String defaultModel = EmbeddingDefaults.defaultAmong(defaultEmbeddingModel, embeddingModels);
+
         // Build response - only include models that exist in Postgres
         List<Map<String, Object>> result = new ArrayList<>();
         for (String model : embeddingModels) {
             Map<String, Object> modelInfo = new HashMap<>();
             modelInfo.put("model", model);
             modelInfo.put("can_embed", canEmbedModels.contains(model));
+            modelInfo.put("is_default", model.equals(defaultModel));
             result.add(modelInfo);
         }
         
@@ -89,8 +97,8 @@ public class V2LLMController {
                 @RequestParam(value = "lang", required = false, defaultValue = "en") String lang,
                 @RequestParam(value = "model", required = true) 
                 @Parameter(name = "model",
-                        description = "The embedding model name to use for vector search",
-                        example = "llama-embed-nemotron-8b_pca512") String model,
+                        description = "The embedding model name to use for vector search: the model the posted vector was made with",
+                        example = EmbeddingDefaults.DEFAULT_MODEL) String model,
                 @RequestParam(value = "ontologyId", required = false)
                 @Parameter(name = "ontologyId",
                         description = "Optional ontology ID to filter results. If specified only returns classes defined in this ontology (not imported classes).",
@@ -127,8 +135,8 @@ public class V2LLMController {
                 @RequestParam(value = "lang", required = false, defaultValue = "en") String lang,
                 @RequestParam(value = "model", required = true) 
                 @Parameter(name = "model",
-                        description = "The embedding model name to use for vector search",
-                        example = "llama-embed-nemotron-8b_pca512") String model,
+                        description = "The embedding model name to use for vector search: the model the posted vector was made with",
+                        example = EmbeddingDefaults.DEFAULT_MODEL) String model,
                 @RequestParam(value = "isDefiningOntology", required = false, defaultValue = "false")
                 @Parameter(name = "isDefiningOntology",
                         description = "If true, only return classes defined in this ontology. If false (default), include imported classes too.",
@@ -162,10 +170,9 @@ public class V2LLMController {
                 @PageableDefault(size = 20, page = 0)
                 @ParameterObject Pageable pageable,
                 @RequestParam(value = "lang", required = false, defaultValue = "en") String lang,
-                @RequestParam(value = "model", required = true) 
+                @RequestParam(value = "model", required = false)
                 @Parameter(name = "model",
-                        description = "The embedding model name to use for vector search",
-                        example = "llama-embed-nemotron-8b_pca512") String model,
+                        description = "The embedding model name to use for vector search. Defaults to this OLS's default embedding model: the one /api/v2/llm_models marks is_default.") String requestedModel,
                 @RequestParam(value = "ontologyId", required = false)
                 @Parameter(name = "ontologyId",
                         description = "Optional ontology ID to filter results. If specified only returns entities defined in this ontology (not imported).",
@@ -175,6 +182,8 @@ public class V2LLMController {
                         description = "If true (default), include curated text-to-term mapping embeddings in the search. If false, only search label embeddings.") boolean includeCurations,
                 @ParameterObject JsonTransformOptions outputOpts
         ) throws ResourceNotFoundException, IOException {
+
+                String model = EmbeddingDefaults.resolve(requestedModel, defaultEmbeddingModel, () -> postgresClient.getEmbeddingModels());
 
                 // Embed the query text using the embedding service
                 float[] vectorArray = embeddingServiceClient.embedText(model, query);
@@ -210,10 +219,9 @@ public class V2LLMController {
                 @PageableDefault(size = 20, page = 0)
                 @ParameterObject Pageable pageable,
                 @RequestParam(value = "lang", required = false, defaultValue = "en") String lang,
-                @RequestParam(value = "model", required = true) 
+                @RequestParam(value = "model", required = false)
                 @Parameter(name = "model",
-                        description = "The embedding model name to use for vector search",
-                        example = "llama-embed-nemotron-8b_pca512") String model,
+                        description = "The embedding model name to use for vector search. Defaults to this OLS's default embedding model: the one /api/v2/llm_models marks is_default.") String requestedModel,
                 @RequestParam(value = "ontologyId", required = false)
                 @Parameter(name = "ontologyId",
                         description = "Optional ontology ID to filter results. If specified only returns classes defined in this ontology (not imported classes).",
@@ -223,6 +231,8 @@ public class V2LLMController {
                         description = "If true (default), include curated text-to-term mapping embeddings in the search. If false, only search label embeddings.") boolean includeCurations,
                 @ParameterObject JsonTransformOptions outputOpts
         ) throws ResourceNotFoundException, IOException {
+
+                String model = EmbeddingDefaults.resolve(requestedModel, defaultEmbeddingModel, () -> postgresClient.getEmbeddingModels());
 
                 // Embed the query text using the embedding service
                 float[] vectorArray = embeddingServiceClient.embedText(model, query);
@@ -248,10 +258,9 @@ public class V2LLMController {
                 @PageableDefault(size = 20, page = 0)
                 @ParameterObject Pageable pageable,
                 @RequestParam(value = "lang", required = false, defaultValue = "en") String lang,
-                @RequestParam(value = "model", required = true) 
+                @RequestParam(value = "model", required = false)
                 @Parameter(name = "model",
-                        description = "The embedding model name to use for vector search",
-                        example = "llama-embed-nemotron-8b_pca512") String model,
+                        description = "The embedding model name to use for vector search. Defaults to this OLS's default embedding model: the one /api/v2/llm_models marks is_default.") String requestedModel,
                 @RequestParam(value = "isDefiningOntology", required = false, defaultValue = "false")
                 @Parameter(name = "isDefiningOntology",
                         description = "If true, only return classes defined in this ontology. If false (default), include imported classes too.",
@@ -261,6 +270,8 @@ public class V2LLMController {
                         description = "If true (default), include curated text-to-term mapping embeddings in the search. If false, only search label embeddings.") boolean includeCurations,
                 @ParameterObject JsonTransformOptions outputOpts
         ) throws ResourceNotFoundException, IOException {
+
+                String model = EmbeddingDefaults.resolve(requestedModel, defaultEmbeddingModel, () -> postgresClient.getEmbeddingModels());
 
                 // Embed the query text using the embedding service
                 float[] vectorArray = embeddingServiceClient.embedText(model, query);
@@ -353,10 +364,9 @@ public class V2LLMController {
                 @PageableDefault(size = 20, page = 0)
                 @ParameterObject Pageable pageable,
                 @RequestParam(value = "lang", required = false, defaultValue = "en") String lang,
-                @RequestParam(value = "model", required = true) 
+                @RequestParam(value = "model", required = false)
                 @Parameter(name = "model",
-                        description = "The embedding model name to use for vector search",
-                        example = "llama-embed-nemotron-8b_pca512") String model,
+                        description = "The embedding model name to use for vector search. Defaults to this OLS's default embedding model: the one /api/v2/llm_models marks is_default.") String requestedModel,
                 @RequestParam(value = "ontologyId", required = false)
                 @Parameter(name = "ontologyId",
                         description = "Optional ontology ID to filter results. If specified only returns properties defined in this ontology.",
@@ -366,6 +376,8 @@ public class V2LLMController {
                         description = "If true (default), include curated text-to-term mapping embeddings in the search. If false, only search label embeddings.") boolean includeCurations,
                 @ParameterObject JsonTransformOptions outputOpts
         ) throws ResourceNotFoundException, IOException {
+
+                String model = EmbeddingDefaults.resolve(requestedModel, defaultEmbeddingModel, () -> postgresClient.getEmbeddingModels());
 
                 // Embed the query text using the embedding service
                 float[] vectorArray = embeddingServiceClient.embedText(model, query);
@@ -401,10 +413,9 @@ public class V2LLMController {
                 @PageableDefault(size = 20, page = 0)
                 @ParameterObject Pageable pageable,
                 @RequestParam(value = "lang", required = false, defaultValue = "en") String lang,
-                @RequestParam(value = "model", required = true) 
+                @RequestParam(value = "model", required = false)
                 @Parameter(name = "model",
-                        description = "The embedding model name to use for vector search",
-                        example = "llama-embed-nemotron-8b_pca512") String model,
+                        description = "The embedding model name to use for vector search. Defaults to this OLS's default embedding model: the one /api/v2/llm_models marks is_default.") String requestedModel,
                 @RequestParam(value = "ontologyId", required = false)
                 @Parameter(name = "ontologyId",
                         description = "Optional ontology ID to filter results. If specified only returns individuals defined in this ontology.",
@@ -414,6 +425,8 @@ public class V2LLMController {
                         description = "If true (default), include curated text-to-term mapping embeddings in the search. If false, only search label embeddings.") boolean includeCurations,
                 @ParameterObject JsonTransformOptions outputOpts
         ) throws ResourceNotFoundException, IOException {
+
+                String model = EmbeddingDefaults.resolve(requestedModel, defaultEmbeddingModel, () -> postgresClient.getEmbeddingModels());
 
                 // Embed the query text using the embedding service
                 float[] vectorArray = embeddingServiceClient.embedText(model, query);

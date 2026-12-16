@@ -24,7 +24,9 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -97,6 +99,35 @@ class V2LLMControllerTest {
 
         List<String> names = response.getBody().stream().map(m -> (String) m.get("model")).toList();
         assertEquals(List.of("alpha", "middle", "zebra"), names);
+    }
+
+    @Test
+    void llmModelsMarksTheDeploymentsDefaultModelAndNoOther() throws IOException {
+        postgresClient.embeddingModels = List.of("model-a", "harrier-oss-v1-27b_pca512");
+
+        HttpEntity<List<Map<String, Object>>> response = controller.getLLMModels();
+
+        assertEquals("harrier-oss-v1-27b_pca512", response.getBody().get(0).get("model"));
+        assertEquals(true, response.getBody().get(0).get("is_default"));
+        assertEquals(false, response.getBody().get(1).get("is_default"));
+
+        controller.defaultEmbeddingModel = "model-a";
+        response = controller.getLLMModels();
+        assertEquals(false, response.getBody().get(0).get("is_default"));
+        assertEquals(true, response.getBody().get(1).get("is_default"),
+                "the default is whatever the deployment is configured with");
+    }
+
+    @Test
+    void llmModelsMarksNoDefaultWhenThisOlsLacksTheConfiguredOneOrNoneIsConfigured() throws IOException {
+        postgresClient.embeddingModels = List.of("model-a", "model-b");
+
+        // the built-in default, which this OLS has no embeddings for
+        assertTrue(controller.getLLMModels().getBody().stream().noneMatch(m -> (boolean) m.get("is_default")));
+
+        controller.defaultEmbeddingModel = "";
+        assertTrue(controller.getLLMModels().getBody().stream().noneMatch(m -> (boolean) m.get("is_default")),
+                "an empty setting means no default");
     }
 
     @Test
@@ -183,6 +214,33 @@ class V2LLMControllerTest {
         assertEquals("test_model", postgresClient.searchVectorModel);
         assertTrue(postgresClient.searchVectorIncludeCurations);
         assertFalse(postgresClient.searchVectorInOntologyCalled, "no ontologyId must skip the ontology-scoped query");
+    }
+
+    @Test
+    void searchEntitiesByTextUsesTheDeploymentsDefaultModelWhenNoneIsGiven() throws Exception {
+        embeddingServiceClient.vectorToReturn = new float[] {1.0f};
+        postgresClient.pageResult = onePage();
+        postgresClient.embeddingModels = List.of("other_model", "deployment_model");
+        controller.defaultEmbeddingModel = "deployment_model";
+
+        controller.searchEntitiesByText(
+                "liver", PageRequest.of(0, 20), "en", null, null, true, new JsonTransformOptions());
+
+        assertEquals("deployment_model", embeddingServiceClient.lastModel);
+        assertEquals("deployment_model", postgresClient.searchVectorModel);
+    }
+
+    @Test
+    void searchEntitiesByTextRefusesASearchThatNamesNoModelWhenThisOlsHasNoEmbeddings() {
+        postgresClient.embeddingModels = List.of();
+
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> controller.searchEntitiesByText(
+                        "liver", PageRequest.of(0, 20), "en", null, null, true, new JsonTransformOptions()));
+
+        assertEquals("No embedding model was given, and this OLS has no embeddings", refused.getMessage());
+        assertNull(embeddingServiceClient.lastModel, "nothing may be embedded for a search that is refused");
+        assertFalse(postgresClient.searchVectorCalled);
     }
 
     @Test

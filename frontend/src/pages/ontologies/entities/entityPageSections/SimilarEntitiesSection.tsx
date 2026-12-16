@@ -36,7 +36,9 @@ export default function SimilarEntitiesSection({entity}:{entity:Entity}) {
                         const modelNames = modelsData.map((m: any) => m.model);
                         setAvailableModels(modelNames);
                         if (!selectedModel || selectedModel === "") {
-                            setSelectedModel(modelNames[0]);
+                            // this OLS's default embedding model, if it has one
+                            const defaultModel = modelsData.find((m: any) => m.is_default);
+                            setSelectedModel(defaultModel ? defaultModel.model : modelNames[0]);
                         }
                     }
                 }

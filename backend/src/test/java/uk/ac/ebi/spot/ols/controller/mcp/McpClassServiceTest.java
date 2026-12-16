@@ -28,6 +28,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -281,6 +282,65 @@ class McpClassServiceTest {
         assertEquals("test_model", embeddingServiceClient.lastModel);
         assertEquals("liver disease", embeddingServiceClient.lastText);
         assertEquals(List.of(1.5, -2.25, 0.0, 100.125), postgresClient.searchVectorVector);
+    }
+
+    @Test
+    void searchClassesWithEmbeddingModelUsesTheDefaultModelWhenNoneIsGiven() throws IOException {
+        embeddingServiceClient.vectorToReturn = new float[] {1.0f};
+        postgresClient.embeddingModels = List.of("other_model", "harrier-oss-v1-27b_pca512");
+
+        service.searchClassesWithEmbeddingModel("q", null, null, null, null, null, null);
+        assertEquals("harrier-oss-v1-27b_pca512", embeddingServiceClient.lastModel);
+        assertEquals("harrier-oss-v1-27b_pca512", postgresClient.searchVectorModel);
+
+        service.searchClassesWithEmbeddingModel("q", " ", "efo", null, null, null, null);
+        assertEquals("harrier-oss-v1-27b_pca512", embeddingServiceClient.lastModel, "a blank model must be treated as absent");
+        assertEquals("harrier-oss-v1-27b_pca512", postgresClient.searchVectorInOntologyModel);
+    }
+
+    @Test
+    void searchClassesWithEmbeddingModelUsesTheDeploymentsDefaultModelNotTheBuiltInOne() throws IOException {
+        embeddingServiceClient.vectorToReturn = new float[] {1.0f};
+        postgresClient.embeddingModels = List.of("harrier-oss-v1-27b_pca512", "deployment_model");
+        service.defaultEmbeddingModel = "deployment_model";
+
+        service.searchClassesWithEmbeddingModel("q", null, null, null, null, null, null);
+
+        assertEquals("deployment_model", embeddingServiceClient.lastModel);
+        assertEquals("deployment_model", postgresClient.searchVectorModel);
+    }
+
+    @Test
+    void searchClassesWithEmbeddingModelRefusesASearchThatNamesNoModelWhenThisOlsHasNoEmbeddings() {
+        postgresClient.embeddingModels = List.of();
+
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> service.searchClassesWithEmbeddingModel("q", null, null, null, null, null, null));
+
+        assertEquals("No embedding model was given, and this OLS has no embeddings", refused.getMessage());
+        assertNull(embeddingServiceClient.lastModel, "nothing may be embedded for a search that is refused");
+    }
+
+    @Test
+    void searchClassesWithEmbeddingModelRefusesASearchThatNamesNoModelWhenThisOlsLacksTheDefaultModel() {
+        postgresClient.embeddingModels = List.of("model-b", "model-a");
+
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> service.searchClassesWithEmbeddingModel("q", null, null, null, null, null, null));
+
+        assertEquals("No embedding model was given, and this OLS has no default embedding model. "
+                + "It has embeddings for: model-a, model-b", refused.getMessage());
+        assertNull(embeddingServiceClient.lastModel);
+    }
+
+    @Test
+    void searchClassesWithEmbeddingModelDoesNotLookForADefaultWhenAModelIsGiven() throws IOException {
+        embeddingServiceClient.vectorToReturn = new float[] {1.0f};
+        postgresClient.embeddingModels = null;   // reading the model list would fail
+
+        service.searchClassesWithEmbeddingModel("q", "test_model", null, null, null, null, null);
+
+        assertEquals("test_model", embeddingServiceClient.lastModel);
     }
 
     @Test
@@ -659,7 +719,13 @@ class McpClassServiceTest {
     }
 
     private static class RecordingOlsPostgresClient extends OlsPostgresClient {
+        private List<String> embeddingModels = List.of();
         private Page<JsonElement> pageResult = plainPage();
+
+        @Override
+        public List<String> getEmbeddingModels() {
+            return embeddingModels;
+        }
 
         private boolean searchVectorCalled;
         private String searchVectorType;
