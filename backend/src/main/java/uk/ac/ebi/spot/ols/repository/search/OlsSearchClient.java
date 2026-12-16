@@ -490,6 +490,7 @@ public class OlsSearchClient {
      * "which ontologies contain this term" for a grouped result.
      */
     public RawSearchResult searchRaw(OlsSearchQuery query, int start, int rows, boolean collapseByIri) {
+        validatePagination(start, rows);
         try (Connection conn = postgresClient.getConnection()) {
             DSLContext dsl = postgresClient.dsl(conn);
             Condition where = query.buildCondition(getAvailableFilterColumns());
@@ -717,6 +718,7 @@ public class OlsSearchClient {
      * though -- see {@link #suggestLabelsUncached} for what makes the cold path itself fast.
      */
     public List<String> suggestLabels(String prefix, List<String> ontologyIds, int start, int rows) {
+        validatePagination(start, rows);
         if (prefix == null || prefix.isBlank()) {
             return List.of();
         }
@@ -727,6 +729,15 @@ public class OlsSearchClient {
             return suggestCache.get(key, () -> suggestLabelsUncached(prefix, ontologyIds, start, rows));
         } catch (ExecutionException e) {
             throw new RuntimeException("suggestLabels query failed", e.getCause());
+        }
+    }
+
+    private static void validatePagination(int start, int rows) {
+        if (start < 0) {
+            throw new IllegalArgumentException("start must be non-negative");
+        }
+        if (rows < 0) {
+            throw new IllegalArgumentException("rows must be non-negative");
         }
     }
 
