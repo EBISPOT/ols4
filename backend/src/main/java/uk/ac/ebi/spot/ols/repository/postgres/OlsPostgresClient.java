@@ -60,6 +60,7 @@ public class OlsPostgresClient {
 
     private static final String LABEL_EMBEDDING = "LabelEmbedding";
     private static final String CURATION_EMBEDDING = "CurationEmbedding";
+    private static final int MAX_VECTOR_CANDIDATES = 20_000;
 
     // Row limits for a scoped HNSW scan: see approximateNearestInScope.
     private static final int HNSW_ROWS_PER_RESULT = 5;
@@ -571,6 +572,7 @@ public class OlsPostgresClient {
 
     public Page<JsonElement> getSimilar(String type, String iri, Pageable pageable, String modelName) {
         String embeddingColumn = sanitizeEmbeddingColumnName(modelName);
+        int limit = vectorRankLimit(pageable);
 
         try (Connection conn = postgresClient.getConnection()) {
             DSLContext dsl = postgresClient.dsl(conn);
@@ -593,26 +595,23 @@ public class OlsPostgresClient {
 
             String sourceId = sourceRecord.get(ENTITY_ID);
             String sourceVector = sourceRecord.get("embedding", String.class);
-            Field<Double> distance = vectorDistance(embeddingField, sourceVector);
-            Field<Double> rawScore = DSL.field("{0} - ({1})", Double.class, DSL.inline(1.0), distance).as("score");
-
-            var records = dsl.select(ENTITY_JSON, rawScore)
+            Field<Double> distance = vectorDistance(embeddingField, sourceVector).as("dist");
+            // Keep the distance-only ordering on the index scan. Break ties in the shortlist.
+            Table<?> shortlist = dsl.select(ENTITY_ID, distance)
                     .from(OLS_ENTITIES)
                     .where(ENTITY_TYPE.eq(type))
                     .and(embeddingField.isNotNull())
                     .and(ENTITY_ID.ne(sourceId))
                     .orderBy(distance.asc())
-                    .limit(pageable.getPageSize())
-                    .fetch();
-
-            List<JsonElement> results = new ArrayList<>();
-            for (Record record : records) {
-                JsonObject json = JsonParser.parseString(PostgresClient.decompressJson(record.get(ENTITY_JSON))).getAsJsonObject();
-                json.addProperty("score", normalizeCosineSimilarity(record.get("score", Double.class)));
-                results.add(json);
-            }
-
-            return new PageImpl<>(results, pageable, results.size());
+                    .limit(Math.max(limit, HNSW_MIN_ROWS))
+                    .asTable("shortlist");
+            Field<String> id = field("shortlist", "id", String.class);
+            Field<Double> rankedDistance = field("shortlist", "dist", Double.class);
+            var nearest = dsl.select(id, rankedDistance)
+                    .from(shortlist)
+                    .orderBy(rankedDistance.asc(), id.asc())
+                    .limit(limit);
+            return toVectorSearchPage(dsl, rankedVectorRows(dsl, nearest, limit), pageable);
         } catch (SQLException e) {
             throw new RuntimeException("getSimilar failed", e);
         }
@@ -685,7 +684,7 @@ public class OlsPostgresClient {
 
     public Page<JsonElement> searchByVector(String type, List<Double> vector, Pageable pageable, String modelName, boolean includeCurations) {
         String embeddingColumn = sanitizeEmbeddingNodeColumnName(modelName);
-        int limit = pageable.getPageSize();
+        int limit = vectorRankLimit(pageable);
         boolean filterByType = hasConcreteEntityType(type);
         int candidateLimit = nearestNeighborCandidateLimit(limit, filterByType, false);
         String vecLiteral = vectorLiteral(vector);
@@ -713,7 +712,7 @@ public class OlsPostgresClient {
     public Page<JsonElement> searchByVectorInOntology(String type, List<Double> vector, Pageable pageable,
             String modelName, String ontologyId, boolean isDefiningOntology, boolean includeCurations) {
         String embeddingColumn = sanitizeEmbeddingNodeColumnName(modelName);
-        int limit = pageable.getPageSize();
+        int limit = vectorRankLimit(pageable);
         boolean filterByType = hasConcreteEntityType(type);
         String normalizedOntologyId = ontologyId.toLowerCase();
         String vecLiteral = vectorLiteral(vector);
@@ -820,12 +819,12 @@ public class OlsPostgresClient {
         Field<String> subId = field("sub", "id", String.class);
         Field<Double> bestDistance = DSL.min(field("sub", "dist", Double.class)).as("dist");
 
-        return dsl.select(subId, bestDistance)
+        var nearest = dsl.select(subId, bestDistance)
                 .from(sub)
                 .groupBy(subId)
                 .orderBy(bestDistance.asc(), subId.asc())
-                .limit(limit)
-                .fetch(record -> new ScoredId(record.get(subId), record.get("dist", Double.class)));
+                .limit(limit);
+        return rankedVectorRows(dsl, nearest, limit);
     }
 
     /**
@@ -1034,18 +1033,38 @@ public class OlsPostgresClient {
         return supported;
     }
 
-    private Page<JsonElement> toVectorSearchPage(DSLContext dsl, List<ScoredId> nearest, Pageable pageable) throws SQLException {
-        if (nearest.isEmpty()) {
-            return new PageImpl<>(new ArrayList<>(), pageable, 0);
+    private List<ScoredId> rankedVectorRows(DSLContext dsl, Select<Record2<String, Double>> query, int limit) {
+        // Deeper pages can cross the first HNSW batch even when there is no post-filter.
+        return scoredIds(limit > HNSW_MIN_ROWS && hnswIterativeScans(dsl)
+                ? fetchWithLocalSettings(dsl, query, setLocal("hnsw.iterative_scan", "strict_order"))
+                : query.fetch());
+    }
+
+    private static int vectorRankLimit(Pageable pageable) {
+        long offset = pageable.getOffset();
+        if (offset >= MAX_VECTOR_CANDIDATES) {
+            throw new IllegalArgumentException("Vector search offset must be below " + MAX_VECTOR_CANDIDATES);
         }
+        // One lookahead result indicates that another page is available without a corpus count.
+        return (int) Math.min(offset + pageable.getPageSize() + 1L, MAX_VECTOR_CANDIDATES);
+    }
+
+    private Page<JsonElement> toVectorSearchPage(DSLContext dsl, List<ScoredId> nearest, Pageable pageable) throws SQLException {
+        int from = (int) pageable.getOffset();
+        if (from >= nearest.size()) {
+            return new PageImpl<>(List.of(), pageable, nearest.size());
+        }
+        // Only materialize JSON for hits on this page. Total is the number known from the bounded scan.
+        int to = (int) Math.min((long) from + pageable.getPageSize(), nearest.size());
+        List<ScoredId> page = nearest.subList(from, to);
 
         Map<String, byte[]> jsonById = dsl.select(ENTITY_ID, ENTITY_JSON)
                 .from(OLS_ENTITIES)
-                .where(ENTITY_ID.in(nearest.stream().map(ScoredId::id).collect(Collectors.toList())))
+                .where(ENTITY_ID.in(page.stream().map(ScoredId::id).collect(Collectors.toList())))
                 .fetchMap(ENTITY_ID, ENTITY_JSON);
 
-        List<JsonElement> results = new ArrayList<>(nearest.size());
-        for (ScoredId scored : nearest) {
+        List<JsonElement> results = new ArrayList<>(page.size());
+        for (ScoredId scored : page) {
             byte[] compressedJson = jsonById.get(scored.id());
             if (compressedJson == null) {
                 // An embedding row whose entity is missing. The loader writes both from the same
@@ -1057,7 +1076,7 @@ public class OlsPostgresClient {
             results.add(json);
         }
 
-        return new PageImpl<>(results, pageable, results.size());
+        return new PageImpl<>(results, pageable, nearest.size());
     }
 
     private boolean hasConcreteEntityType(String type) {
@@ -1072,7 +1091,7 @@ public class OlsPostgresClient {
         if (filterByOntology) {
             candidateLimit = Math.max(candidateLimit, requestedLimit * 500);
         }
-        return Math.min(candidateLimit, 20_000);
+        return Math.min(candidateLimit, MAX_VECTOR_CANDIDATES);
     }
 
     private String vectorLiteral(List<Double> vector) {
