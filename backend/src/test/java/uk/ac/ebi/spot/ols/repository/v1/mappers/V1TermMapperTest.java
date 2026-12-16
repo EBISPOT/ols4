@@ -136,6 +136,19 @@ class V1TermMapperTest {
                 .isInstanceOf(NullPointerException.class);
     }
 
+    @Test
+    void mapsIndexedPreferredRootFlag() {
+        JsonObject json = baseJson();
+
+        assertThat(V1TermMapper.mapTerm(json, "en").isPreferredRoot).isFalse();
+
+        json.addProperty("isPreferredRoot", false);
+        assertThat(V1TermMapper.mapTerm(json, "en").isPreferredRoot).isFalse();
+
+        json.addProperty("isPreferredRoot", true);
+        assertThat(V1TermMapper.mapTerm(json, "en").isPreferredRoot).isTrue();
+    }
+
     // --- hasChildren: HAS_DIRECT_CHILDREN OR HAS_HIERARCHICAL_CHILDREN (two distinct fields) --
 
     @Test

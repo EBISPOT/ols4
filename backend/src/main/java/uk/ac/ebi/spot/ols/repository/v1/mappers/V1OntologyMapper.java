@@ -62,7 +62,7 @@ public class V1OntologyMapper {
         ontology.config.hierarchicalProperties = JsonHelper.getStrings(localizedJson, "hierarchical_property");
         ontology.config.baseUris = JsonHelper.getStrings(localizedJson, DefinedFields.BASE_URI.getText());
         ontology.config.hiddenProperties = JsonHelper.getStrings(localizedJson, "hidden_property");
-        ontology.config.preferredRootTerms = JsonHelper.getStrings(localizedJson, "preferredRootTerms");
+        ontology.config.preferredRootTerms = JsonHelper.getStrings(localizedJson, PREFERRED_ROOT.getText());
 
         ontology.config.isSkos = localizedJson.has("isSkos") && localizedJson.get("isSkos").getAsBoolean();
         ontology.config.allowDownload = localizedJson.has("allowDownload") && localizedJson.get("allowDownload").getAsBoolean();
