@@ -12,7 +12,9 @@ Sections:
   ols_entities       - CREATE TABLE + ALTER TABLE for entities
   ols_embedding_nodes - CREATE TABLE + ALTER TABLE for embedding nodes
   indexes            - All CREATE INDEX statements
-  post_load          - UPDATE statements for computed columns + ANALYZE
+  post_load          - ANALYZE loaded tables
+  tree_ancestor_counts - optional data materialization, run after COPY and ANALYZE
+  tree_relationship_kinds - optional relationship classification, run after COPY and ANALYZE
 
 Usage: python create_postgres_schema.py [--filter-property <name> ...] [parquet_file ...]
 """
@@ -65,7 +67,9 @@ CREATE TABLE ols_entities (
     hierarchical_ancestors TEXT[] DEFAULT '{}',
 
     -- Search/filter columns
-    search_type TEXT,
+    -- Lets mixed-type pages use the same composite index for case-insensitive filters.
+    search_type TEXT CONSTRAINT ols_entities_search_type_lowercase
+        CHECK (search_type COLLATE "C" = lower(search_type) COLLATE "C"),
     short_form TEXT,
     curie TEXT,
     obo_id TEXT,
@@ -141,6 +145,7 @@ CREATE INDEX idx_ent_synonym_lower ON ols_entities USING gin (ols_lower_array(sy
 -- PostgreSQL can combine them for OR conditions. See GitHub issue #1308.
 CREATE INDEX idx_ent_label_fts ON ols_entities USING gin (ols_tsvector(label));
 CREATE INDEX idx_ent_synonym_fts ON ols_entities USING gin (ols_tsvector(synonym));
+CREATE INDEX idx_ent_definition_fts ON ols_entities USING gin (ols_tsvector(definition));
 CREATE INDEX idx_ent_curie_fts ON ols_entities USING gin (ols_tsvector(curie));
 CREATE INDEX idx_ent_short_form_fts ON ols_entities USING gin (ols_tsvector(short_form));
 CREATE INDEX idx_ent_iri_fts ON ols_entities USING gin (ols_tsvector(iri));
@@ -200,6 +205,97 @@ CREATE TABLE ols_text_tagger (
     tagger_db_oid OID NOT NULL
 );
 """
+
+
+# The view dependency identifies the source snapshot. The statement trigger invalidates
+# it transactionally if the ancestry or ontology membership is edited in place.
+TREE_RELATIONSHIP_KINDS_SQL = """\
+SET LOCAL jit = off;
+CREATE MATERIALIZED VIEW ols_tree_relationship_kinds AS
+SELECT ontology_id,
+       bool_or(NOT (direct = hierarchical OR direct <@ hierarchical))
+       AND bool_or(NOT (direct = hierarchical OR hierarchical <@ direct)) AS is_mixed
+FROM (
+    SELECT ontology_id, coalesce(direct_ancestors, '{}'::text[]) AS direct,
+           coalesce(hierarchical_ancestors, '{}'::text[]) AS hierarchical
+    FROM ols_entities WHERE ontology_id IS NOT NULL
+) ancestry
+GROUP BY ontology_id;
+
+CREATE UNIQUE INDEX idx_tree_relationship_kinds_ontology
+    ON ols_tree_relationship_kinds (ontology_id);
+ANALYZE ols_tree_relationship_kinds;
+
+CREATE TABLE ols_tree_relationship_kinds_validity (valid boolean NOT NULL);
+INSERT INTO ols_tree_relationship_kinds_validity VALUES (true);
+CREATE FUNCTION ols_invalidate_tree_relationship_kinds() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS
+$$
+BEGIN
+    EXECUTE format('DELETE FROM %I.ols_tree_relationship_kinds_validity', TG_TABLE_SCHEMA);
+    RETURN NULL;
+END
+$$;
+REVOKE ALL ON FUNCTION ols_invalidate_tree_relationship_kinds() FROM PUBLIC;
+CREATE TRIGGER ols_invalidate_tree_relationship_kinds
+    AFTER INSERT OR DELETE OR UPDATE OR TRUNCATE
+    ON ols_entities FOR EACH STATEMENT EXECUTE FUNCTION ols_invalidate_tree_relationship_kinds();
+ALTER TABLE ols_entities ENABLE ALWAYS TRIGGER ols_invalidate_tree_relationship_kinds;
+"""
+
+
+# Keep the per-member closure in sync with JooqSupport.treeReachability. Seed dimensions
+# are retained so the API can apply its usual type and visibility predicates to the counts.
+# The materialized view depends on this revision's ols_entities table. Both loaders replace
+# the entire table when loading a new snapshot; DROP TABLE ... CASCADE retires the view.
+TREE_ANCESTOR_COUNTS_SQL = """\
+BEGIN;
+SET LOCAL jit = off;
+CREATE MATERIALIZED VIEW ols_tree_ancestor_counts AS
+SELECT scope.ontology_id, counts.*
+FROM (SELECT DISTINCT ontology_id FROM ols_entities WHERE ontology_id IS NOT NULL) scope
+CROSS JOIN LATERAL (
+    WITH RECURSIVE nodes AS MATERIALIZED (
+        SELECT id, iri, search_type, is_obsolete, is_defining_ontology,
+               coalesce(direct_ancestors, '{}'::text[]) AS direct,
+               coalesce(hierarchical_ancestors, '{}'::text[]) AS hierarchical,
+               CASE WHEN direct_ancestors = hierarchical_ancestors
+                    THEN direct_ancestors ELSE direct_ancestors || hierarchical_ancestors END AS ancestors
+        FROM ols_entities
+        WHERE ontology_id = scope.ontology_id
+    ), mixed AS MATERIALIZED (
+        SELECT bool_or(NOT (direct = hierarchical OR direct <@ hierarchical))
+           AND bool_or(NOT (direct = hierarchical OR hierarchical <@ direct)) AS value
+        FROM nodes
+    ), walk(member_id, member_iri, search_type, is_obsolete, is_defining_ontology, iri) AS (
+        SELECT id, iri, search_type, is_obsolete, is_defining_ontology,
+               unnest(ARRAY[iri] || ancestors)
+        FROM nodes WHERE (SELECT value FROM mixed)
+        UNION
+        SELECT w.member_id, w.member_iri, w.search_type, w.is_obsolete, w.is_defining_ontology,
+               unnest(n.ancestors)
+        FROM walk w JOIN nodes n ON n.iri = w.iri
+    ), pairs AS (
+        SELECT n.iri AS member_iri, n.search_type, n.is_obsolete, n.is_defining_ontology, a.iri
+        FROM nodes n
+        CROSS JOIN LATERAL (SELECT DISTINCT unnest(n.ancestors) AS iri) a
+        WHERE NOT (SELECT value FROM mixed)
+        UNION ALL
+        SELECT member_iri, search_type, is_obsolete, is_defining_ontology, iri FROM walk
+    )
+    SELECT iri, search_type, is_obsolete, is_defining_ontology, count(*) AS member_count
+    FROM pairs
+    WHERE iri <> member_iri
+    GROUP BY iri, search_type, is_obsolete, is_defining_ontology
+) counts;
+
+CREATE UNIQUE INDEX idx_tree_ancestor_counts_scope
+    ON ols_tree_ancestor_counts (ontology_id, iri, search_type, is_obsolete, is_defining_ontology)
+    NULLS NOT DISTINCT;
+ANALYZE ols_tree_ancestor_counts;
+COMMIT;
+"""
+
 
 def generate_filter_property_sql(filter_properties: list) -> tuple:
     """Generate (ALTER TABLE SQL, CREATE INDEX SQL) for filter property columns.
@@ -297,10 +393,12 @@ def generate_embedding_sql(parquet_files: list) -> tuple:
 
 
 def main():
-    # Parse --filter-property <name> flags and remaining parquet file args
+    # Parse schema options and remaining parquet file args
     filter_properties = []
     parquet_files = []
     args = sys.argv[1:]
+    include_tree_ancestor_counts = "--with-tree-ancestor-counts" in args
+    include_tree_relationship_kinds = "--with-tree-relationship-kinds" in args
     i = 0
     while i < len(args):
         if args[i] == '--filter-property' and i + 1 < len(args):
@@ -362,6 +460,17 @@ def main():
     # -- Post-load computed columns + ANALYZE --
     print("-- SECTION: post_load")
     print("ANALYZE;")
+
+    if include_tree_ancestor_counts:
+        print("-- SECTION: tree_ancestor_counts")
+        print(TREE_ANCESTOR_COUNTS_SQL)
+
+    if include_tree_relationship_kinds:
+        print("-- SECTION: tree_relationship_kinds")
+        print("BEGIN;")
+        print("LOCK TABLE ols_entities IN SHARE ROW EXCLUSIVE MODE;")
+        print(TREE_RELATIONSHIP_KINDS_SQL)
+        print("COMMIT;")
 
 
 if __name__ == '__main__':

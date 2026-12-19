@@ -7,6 +7,8 @@ queries restart its packaged output, so persistence is checked after shutdown.
 import gzip
 import json
 import os
+import shlex
+import socket
 from pathlib import Path
 import subprocess
 import sys
@@ -21,8 +23,10 @@ DATALOAD = Path(__file__).resolve().parents[1]
 ENV = {**os.environ, "PGUSER": "postgres", "PGDATABASE": "ols4", "PGHOST": "/tmp", "PGPORT": "5432"}
 
 
-def run(*args, check=True):
-    result = subprocess.run([str(a) for a in args], capture_output=True, text=True, env=ENV, timeout=120)
+def run(*args, check=True, input_text=None):
+    result = subprocess.run(
+        [str(a) for a in args], input=input_text, capture_output=True, text=True, env=ENV, timeout=120
+    )
     if check and result.returncode:
         raise AssertionError(f"{args[0]} failed:\n{result.stdout}\n{result.stderr}")
     return result
@@ -90,6 +94,82 @@ class PostgresBoundaryContract(unittest.TestCase):
         result = run("psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-c", sql)
         return json.loads(result.stdout)
 
+    def test_relationship_classification_blocks_writes_until_trigger_is_installed(self):
+        self.convert()
+        self.load()
+        self.restart_packaged()
+
+        psql = ("psql", "-X", "-v", "ON_ERROR_STOP=1")
+        run(*psql, "-c", """
+            CREATE SCHEMA race;
+            CREATE TABLE race.ols_entities (
+                ontology_id text, direct_ancestors text[], hierarchical_ancestors text[]
+            );
+            INSERT INTO race.ols_entities VALUES ('test', ARRAY['direct'], '{}'::text[]);
+        """)
+
+        generated = run(sys.executable, DATALOAD / "create_postgres_schema.py",
+                        "--with-tree-relationship-kinds").stdout
+        schema_sql = generated.split("-- SECTION: tree_relationship_kinds\n", 1)[1]
+        before_index, index, after_index = schema_sql.partition("CREATE UNIQUE INDEX")
+        self.assertTrue(index)
+
+        # Run a separate writer after the view has read the source but before trigger setup.
+        insert = "INSERT INTO race.ols_entities VALUES ('test', '{}'::text[], ARRAY['hierarchical']);"
+        writer = shlex.join((*psql, "-v", "VERBOSITY=verbose",
+                             "-c", "SET lock_timeout = '100ms'; " + insert))
+        script = f"SET search_path TO race;\n{before_index}\\! {writer}\n{index}{after_index}"
+        result = run(*psql, input_text=script)
+        self.assertIn("55P03", result.stderr)  # lock_not_available
+
+        self.assertFalse(self.query("SELECT to_json(is_mixed) FROM race.ols_tree_relationship_kinds"))
+        self.assertTrue(self.query("SELECT to_json(valid) FROM race.ols_tree_relationship_kinds_validity"))
+        run(*psql, "-c", insert)
+        self.assertEqual(self.query("SELECT count(*) FROM race.ols_tree_relationship_kinds_validity"), 0)
+
+    def test_default_discovery_ignores_nested_copy_files(self):
+        self.convert()
+        nested = self.data / "unrelated"
+        nested.mkdir()
+        for table in ("entities", "embedding_nodes", "autosuggest"):
+            (nested / f"unexpected_{table}.pgbin").write_bytes(b"invalid COPY data")
+        self.load()
+        self.restart_packaged()
+        self.assertEqual(self.query("SELECT count(*) FROM ols_entities"), 6)
+        self.assertGreater(self.query("SELECT count(*) FROM ols_autosuggest"), 0)
+
+    def test_recursive_discovery_loads_nested_testcase_directories(self):
+        vectors = self.base / "tiny.parquet"
+        pq.write_table(pa.table({
+            "ontology_id": ["test"], "entity_type": ["class"],
+            "iri": ["https://example.test/root"], "string_type": ["LABEL"],
+            "embedding": pa.array([[1., 0., 0.]], type=pa.list_(pa.float32()))}), vectors)
+        self.convert("--embeddingParquets", vectors)
+        nested = self.data / "testcases" / "minimal"
+        nested.mkdir(parents=True)
+        for binary in self.data.glob("*.pgbin"):
+            binary.rename(nested / binary.name)
+        self.load("--recursive", vectors)
+        self.restart_packaged()
+        self.assertEqual(self.query("SELECT count(*) FROM ols_entities"), 6)
+        self.assertGreater(self.query("SELECT count(*) FROM ols_embedding_nodes"), 0)
+        self.assertGreater(self.query("SELECT count(*) FROM ols_autosuggest"), 0)
+
+    def test_custom_port_is_used_for_loading_and_restart(self):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = str(sock.getsockname()[1])
+        self.convert()
+        self.load("--port", port, "--listen-addresses", "127.0.0.1")
+        self.restart_packaged()
+        result = subprocess.run(
+            ["psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-c", "SELECT count(*) FROM ols_entities"],
+            env={**ENV, "PGHOST": "127.0.0.1", "PGPORT": port},
+            text=True, capture_output=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertGreater(int(result.stdout), 0)
+
     def test_persisted_entities_schema_search_artifacts_and_vectors(self):
         vectors = self.base / "tiny.parquet"
         pq.write_table(pa.table({
@@ -144,6 +224,34 @@ class PostgresBoundaryContract(unittest.TestCase):
         self.assertEqual({(r["ontology_id"], r["entity_type"]) for r in embeddings}, {(root["ontology_id"], root["type"])})
         self.assertEqual(self.query("SELECT count(*) FROM ols_autosuggest WHERE string='shared synonym'"), 1)
         self.assertEqual(self.query("SELECT count(*) FROM ols_entities WHERE ts_search @@ plainto_tsquery('english','reified')"), 1)
+        # Field-restricted searches must retain definition-only matches and be able to
+        # combine all three expression indexes after the packaged cluster is restored.
+        condition = " OR ".join(
+            f"ols_tsvector({column}) @@ to_tsquery('english','definition:*')"
+            for column in ("label", "synonym", "definition")
+        )
+        self.assertEqual(
+            self.query(f"SELECT json_agg(iri) FROM ols_entities WHERE {condition}"),
+            [root["iri"]],
+        )
+        # The fixture is intentionally tiny: disable sequential scans only to check
+        # index eligibility, not to assert the planner's default choice or a speedup.
+        plan_result = run("psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-c",
+                          f"SET enable_seqscan=off; EXPLAIN (FORMAT JSON) "
+                          f"SELECT id FROM ols_entities WHERE {condition}")
+        plan = json.loads(plan_result.stdout)
+
+        def used_indexes(node):
+            names = {node["Index Name"]} if "Index Name" in node else set()
+            for child in node.get("Plans", []):
+                names.update(used_indexes(child))
+            return names
+
+        self.assertTrue(
+            {"idx_ent_label_fts", "idx_ent_synonym_fts", "idx_ent_definition_fts"}
+            <= used_indexes(plan[0]["Plan"]),
+            plan,
+        )
         indexes = self.query("SELECT json_object_agg(indexname,indexdef) FROM pg_indexes WHERE schemaname='public'")
         self.assertIn("USING gin", indexes["idx_ent_label_fts"])
         self.assertIn("text_pattern_ops", indexes["idx_autosuggest_prefix"])
@@ -163,6 +271,58 @@ class PostgresBoundaryContract(unittest.TestCase):
         self.assertEqual(self.query("SELECT count(*) FROM ols_entities"), 6)
         self.assertEqual(self.query("SELECT count(*) FROM ols_embedding_nodes"), 0)
         self.assertEqual(self.query("SELECT json_agg(ontology_id ORDER BY ontology_id) FROM ols_entities WHERE type='Ontology'"), ["other", "test"])
+
+    def test_materializes_distinct_members_through_mixed_edges_and_hidden_connectors(self):
+        def member(iri, kind="class", direct=(), hierarchical=(), obsolete=False, defining=True):
+            return {"iri": iri, "type": [kind], "label": literal(iri),
+                    "directAncestor": list(direct), "hierarchicalAncestor": list(hierarchical),
+                    "isObsolete": obsolete, "isDefiningOntology": defining}
+
+        root, cycle, bridge, shared, other, dangling = (
+            f"https://example.test/{name}" for name in ("root", "cycle", "bridge", "shared", "other", "dangling")
+        )
+        self.input.write_text(json.dumps({"ontologies": [{
+            "ontologyId": "mixed", "iri": "https://example.test/mixed",
+            "classes": [
+                member(root), member(cycle, direct=(bridge, root), defining=False),
+                member(bridge, hierarchical=(cycle, dangling), obsolete=True, defining=False),
+                member(shared, direct=(bridge, bridge)), member(other, hierarchical=(root,))
+            ],
+            "individuals": [member(shared, kind="individual", hierarchical=(other,))],
+            "properties": []
+        }]}))
+        self.convert()
+        self.load()
+        self.restart_packaged()
+
+        self.assertTrue(self.query(
+            "SELECT to_json(is_mixed) FROM ols_tree_relationship_kinds WHERE ontology_id='mixed'"
+        ))
+        self.assertTrue(self.query("SELECT to_json(valid) FROM ols_tree_relationship_kinds_validity"))
+
+        def counts(predicate):
+            return self.query(f"""
+                SELECT json_object_agg(iri, n)
+                FROM (SELECT iri, sum(member_count) n FROM ols_tree_ancestor_counts
+                      WHERE ontology_id='mixed' AND {predicate} GROUP BY iri) counts
+            """)
+
+        # The two stored members share their IRI's outgoing edges when traversing the
+        # graph, but each is counted once, regardless of how many paths reach an ancestor.
+        self.assertEqual(counts("is_defining_ontology AND NOT is_obsolete"),
+                         {root: 3, bridge: 2, cycle: 2, other: 2, dangling: 2})
+        self.assertEqual(counts("NOT is_obsolete"), {root: 4, bridge: 3, cycle: 2, other: 2, dangling: 3})
+        self.assertEqual(counts("true"), {root: 5, bridge: 3, cycle: 3, other: 2, dangling: 4})
+        self.assertEqual(counts("search_type='individual'"),
+                         {root: 1, bridge: 1, cycle: 1, other: 1, dangling: 1})
+        self.query("""
+            WITH changed AS (
+                UPDATE ols_entities SET hierarchical_ancestors='{}' WHERE iri LIKE '%/bridge'
+                RETURNING id
+            )
+            SELECT count(*) FROM changed
+        """)
+        self.assertEqual(self.query("SELECT count(*) FROM ols_tree_relationship_kinds_validity"), 0)
 
     def test_corrupt_copy_fails_without_packaging_or_running_server(self):
         self.convert()

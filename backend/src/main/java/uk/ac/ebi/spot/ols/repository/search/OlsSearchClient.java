@@ -9,14 +9,19 @@ import org.jooq.Condition;
 import org.jooq.DSLContext;
 import org.jooq.Field;
 import org.jooq.Record;
+import org.jooq.Record1;
+import org.jooq.Result;
+import org.jooq.Select;
 import org.jooq.SortField;
 import org.jooq.Table;
+import org.jooq.exception.DataAccessException;
 import org.jooq.impl.DSL;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Component;
+import uk.ac.ebi.spot.ols.repository.postgres.JooqSupport;
 import uk.ac.ebi.spot.ols.service.PostgresClient;
 
 import java.sql.Connection;
@@ -24,6 +29,7 @@ import java.sql.SQLException;
 import java.util.*;
 import java.util.concurrent.ExecutionException;
 
+import static uk.ac.ebi.spot.ols.repository.postgres.JooqSupport.treeReachability;
 import static uk.ac.ebi.spot.ols.repository.postgres.JooqSupport.INFORMATION_SCHEMA_COLUMNS;
 import static uk.ac.ebi.spot.ols.repository.postgres.JooqSupport.OLS_AUTOSUGGEST;
 import static uk.ac.ebi.spot.ols.repository.postgres.JooqSupport.OLS_ENTITIES;
@@ -53,6 +59,7 @@ public class OlsSearchClient {
     private static final Field<String> LABEL_FOR_SUGGEST = field("label_for_suggest", String.class);
     private static final Field<String> STRING_VALUE = field("string", String.class);
     private static final Field<String> ONTOLOGY_ID = field("ontology_id", String.class);
+    private static final Field<String> SEARCH_TYPE = field("search_type", String.class);
     private static final Field<String[]> CURATED_FROM_SOURCES = field("curated_from_sources", String[].class);
 
     @Autowired
@@ -125,40 +132,98 @@ public class OlsSearchClient {
             OlsSearchQuery query, Pageable pageable, boolean includeTotal) {
         try (Connection conn = postgresClient.getConnection()) {
             DSLContext dsl = postgresClient.dsl(conn);
-            Condition where = query.buildCondition(getAvailableFilterColumns());
-            List<SortField<?>> orderBy = query.buildOrderBy(pageable.getSort());
-
-            Long count = includeTotal
-                    ? Optional.ofNullable(dsl.selectCount()
-                            .from(OLS_ENTITIES)
-                            .where(where)
-                            .fetchOne(0, Long.class))
-                            .orElse(0L)
-                    : null;
-
-            logger.debug("search condition: {}", where);
-
-            var records = dsl.select(ENTITY_JSON)
-                    .from(OLS_ENTITIES)
-                    .where(where)
-                    .orderBy(orderBy)
-                    .offset(pageable.getOffset())
-                    .limit(pageable.getPageSize())
-                    .fetch();
-
-            List<JsonElement> results = readJsonResults(records);
-
-            long total = count != null ? count : pageable.getOffset() + results.size();
-
-            Map<String, Map<String, Long>> facetFieldToCounts = new LinkedHashMap<>();
-            for (String facetField : query.facetFields) {
-                facetFieldToCounts.put(facetField, executeFacetQuery(dsl, facetField, query));
+            var columns = getAvailableFilterColumns();
+            String ontology = query.singleOntology();
+            long total;
+            List<JsonElement> results;
+            if (includeTotal && ontology != null && query.isTreeRootListing() && pageable.getSort().isUnsorted()) {
+                var candidates = dsl.select(ENTITY_ID, ONTOLOGY_ID, ENTITY_IRI).from(OLS_ENTITIES)
+                        .where(query.buildCondition(columns, null, null, false));
+                var reachable = JooqSupport.reachableTreeCandidates(candidates, ontology, query.subsetTree,
+                        query.subsetMemberEligibility()).as("candidate");
+                var records = JooqSupport.fetchEntityPage(dsl, dsl.select(ENTITY_ID).from(reachable),
+                        List.of(field("p", "id", String.class).asc()), pageable.getOffset(), pageable.getPageSize());
+                total = records.get(0).get(0, Long.class);
+                results = readJsonResults(records);
+            } else {
+                Condition where = query.buildCondition(columns);
+                Long count = includeTotal
+                        ? Optional.ofNullable(dsl.selectCount().from(OLS_ENTITIES).where(where)
+                                .fetchOne(0, Long.class)).orElse(0L)
+                        : null;
+                var records = fetchSearchPage(dsl, query, columns, where, ontology, pageable);
+                results = readJsonResults(records);
+                total = count != null ? count : pageable.getOffset() + results.size();
             }
 
-            return new OlsFacetedResultsPage<>(results, facetFieldToCounts, pageable, total);
+            return new OlsFacetedResultsPage<>(results, executeFacets(dsl, query), pageable, total);
         } catch (SQLException e) {
             throw new RuntimeException("Search query failed", e);
         }
+    }
+
+    private Result<Record1<byte[]>> fetchSearchPage(
+            DSLContext dsl, OlsSearchQuery query, Set<String> columns, Condition where,
+            String ontology, Pageable pageable) {
+        var types = pageable.getSort().isUnsorted() ? query.scopedPageTypes(ontology) : null;
+        if (types == null) {
+            return dsl.select(ENTITY_JSON).from(OLS_ENTITIES).where(where)
+                    .orderBy(query.buildOrderBy(pageable.getSort()))
+                    .offset(pageable.getOffset()).limit(pageable.getPageSize()).fetch();
+        }
+
+        // Only the first offset + size IDs of each disjoint type can reach the global page.
+        long candidateLimit = pageable.getOffset() + pageable.getPageSize();
+        Condition scope = query.buildCondition(columns, null, "type");
+        var branches = types.values().stream().<Select<Record1<String>>>map(type -> dsl.select(ENTITY_ID)
+                        .from(OLS_ENTITIES).where(scope.and(SEARCH_TYPE.eq(type)))
+                        .orderBy(ENTITY_ID.asc()).limit(candidateLimit))
+                .reduce(Select::unionAll).orElseThrow().asTable("candidate_ids");
+        Field<String> candidateId = branches.field(ENTITY_ID);
+        var page = dsl.select(candidateId).from(branches).orderBy(candidateId.asc())
+                .offset(pageable.getOffset()).limit(pageable.getPageSize()).asTable("entity_page");
+
+        // The primary-key lookup runs once per selected ID after the global offset and limit.
+        Field<String> pageId = page.field(ENTITY_ID);
+        Field<byte[]> document = DSL.field(dsl.select(ENTITY_JSON).from(OLS_ENTITIES)
+                .where(ENTITY_ID.eq(pageId))).as(ENTITY_JSON);
+
+        // Dataloads can replace the relation while the JVM is running. Check the schema in the
+        // page statement, using a regclass constant bound to the same relation as its scans.
+        var support = DSL.name("scoped_page_support").fields("available")
+                .asMaterialized(dsl.select(scopedPageSupported(types.ignoresCase())));
+        Condition useIndexedPage = DSL.field(dsl.select(support.field(0, Boolean.class)).from(support)).isTrue();
+        var legacyPage = dsl.select(ENTITY_ID, ENTITY_JSON).from(OLS_ENTITIES)
+                .where(where.and(useIndexedPage.not()))
+                .orderBy(ENTITY_ID.asc()).offset(pageable.getOffset()).limit(pageable.getPageSize());
+        var selectedPage = dsl.select(pageId, document).from(page).where(useIndexedPage)
+                .unionAll(legacyPage).asTable("selected_page");
+        return dsl.with(support).select(selectedPage.field(ENTITY_JSON)).from(selectedPage)
+                .orderBy(selectedPage.field(ENTITY_ID).asc()).fetch();
+    }
+
+    private Condition scopedPageSupported(boolean ignoresCase) {
+        Condition supported = DSL.condition("""
+                EXISTS (
+                    SELECT FROM pg_catalog.pg_index AS i
+                    JOIN pg_catalog.pg_class AS idx ON idx.oid = i.indexrelid
+                    WHERE i.indrelid = 'ols_entities'::pg_catalog.regclass
+                      AND idx.relname = 'idx_ent_onto_st_obs_id'
+                      AND i.indisvalid
+                )
+                """);
+        if (ignoresCase) {
+            supported = supported.and(DSL.condition("""
+                    EXISTS (
+                        SELECT FROM pg_catalog.pg_constraint
+                        WHERE conrelid = 'ols_entities'::pg_catalog.regclass
+                          AND conname = 'ols_entities_search_type_lowercase'
+                          AND contype = 'c'
+                          AND convalidated
+                    )
+                    """));
+        }
+        return supported;
     }
 
     /**
@@ -257,11 +322,31 @@ public class OlsSearchClient {
         }
     }
 
+    public Map<String, Map<String, Long>> searchFacets(OlsSearchQuery query) {
+        try (Connection conn = postgresClient.getConnection()) {
+            return executeFacets(postgresClient.dsl(conn), query);
+        } catch (SQLException e) {
+            throw new RuntimeException("Facet query failed", e);
+        }
+    }
+
+    private Map<String, Map<String, Long>> executeFacets(DSLContext dsl, OlsSearchQuery query) {
+        Map<String, Map<String, Long>> facets = new LinkedHashMap<>();
+        for (String facetField : query.facetFields) {
+            facets.put(facetField, executeFacetQuery(dsl, facetField, query));
+        }
+        return facets;
+    }
+
     /**
      * Execute a facet count query for a single field.
      * Uses the query's filters EXCLUDING the facet field itself (facet exclusion behavior).
      */
     private Map<String, Long> executeFacetQuery(DSLContext dsl, String facetField, OlsSearchQuery query) {
+        // Synthetic facet: no physical filter_treeAncestor column is needed.
+        if ("treeAncestor".equals(facetField)) {
+            return executeTreeAncestorFacetQuery(dsl, query);
+        }
         String column = OlsSearchQuery.resolveColumn(facetField);
         OlsSearchQuery.ColumnType colType = OlsSearchQuery.resolveColumnType(facetField);
 
@@ -312,6 +397,76 @@ public class OlsSearchClient {
         return counts;
     }
 
+    /** Counts distinct filtered members using the same complete closure as subset filtering. */
+    private Map<String, Long> executeTreeAncestorFacetQuery(DSLContext dsl, OlsSearchQuery query) {
+        Condition members = query.buildCondition(getAvailableFilterColumns(), "m");
+        Result<Record> records = query.canUseMaterializedTreeAncestorCounts()
+                ? fetchMaterializedTreeAncestorCounts(dsl, members) : null;
+        if (records == null) {
+            records = dsl.resultQuery("""
+                    SELECT iri, count(*)
+                    FROM {0} tree_reachability
+                    WHERE iri <> member_iri
+                    GROUP BY iri
+                    ORDER BY count(*) DESC, iri
+                    """, treeReachability(members, true, query.broadTreeFacetOntology())).fetch();
+        }
+
+        Map<String, Long> counts = new LinkedHashMap<>();
+        for (Record record : records) {
+            String iri = record.get(0, String.class);
+            if (iri != null) {
+                counts.put(iri, record.get(1, Long.class));
+            }
+        }
+        return counts;
+    }
+
+    /** Returns null when this data revision has no usable materialization. */
+    private Result<Record> fetchMaterializedTreeAncestorCounts(DSLContext dsl, Condition members) {
+        // PostgreSQL stores the materialized view's dependency on the source relation by OID.
+        // Check the relation resolved on this connection's search path, including after a schema swap.
+        var activeRevision = DSL.sql("""
+                (SELECT 1 FROM pg_catalog.pg_class v
+                 WHERE v.oid = to_regclass('ols_tree_ancestor_counts')
+                   AND v.relkind = 'm' AND v.relispopulated
+                   AND has_table_privilege(v.oid, 'SELECT')
+                   AND EXISTS (
+                       SELECT 1 FROM pg_catalog.pg_rewrite r
+                       JOIN pg_catalog.pg_depend d ON d.objid = r.oid
+                           AND d.classid = 'pg_catalog.pg_rewrite'::regclass
+                           AND d.refclassid = 'pg_catalog.pg_class'::regclass
+                       WHERE r.ev_class = v.oid AND d.refobjid = to_regclass('ols_entities')
+                   ))
+                AS active_revision
+                """);
+        var revisionCheck = DSL.selectOne().from(DSL.table(activeRevision));
+        if (!dsl.fetchExists(revisionCheck)) {
+            return null;
+        }
+
+        try {
+            // The left join distinguishes a valid empty facet from a missing revision. Recheck
+            // the dependency in the same statement as the counts in case the active table changed.
+            var records = dsl.resultQuery("""
+                    SELECT counts.iri, counts.member_count FROM {0}
+                    LEFT JOIN LATERAL (
+                        SELECT m.iri, sum(m.member_count)::bigint AS member_count
+                        FROM ols_tree_ancestor_counts m WHERE {1}
+                        GROUP BY m.iri
+                    ) counts ON true
+                    ORDER BY counts.member_count DESC, counts.iri
+                    """, activeRevision, members).fetch();
+            return records.isEmpty() ? null : records;
+        } catch (DataAccessException e) {
+            // A concurrent dataload can drop the view after the initial availability check.
+            if (Set.of("42P01", "42501", "55000").contains(e.sqlState()) && !dsl.fetchExists(revisionCheck)) {
+                return null;
+            }
+            throw e;
+        }
+    }
+
     /**
      * Raw paginated search returning _json strings, total count, and facet maps.
      * Used by V1 controllers that build their own response format.
@@ -338,6 +493,10 @@ public class OlsSearchClient {
         try (Connection conn = postgresClient.getConnection()) {
             DSLContext dsl = postgresClient.dsl(conn);
             Condition where = query.buildCondition(getAvailableFilterColumns());
+            if (rows > 0 && query.usesDefaultPrefixSearch() && !query.hasTreeReachability()
+                    && !query.facetFields.isEmpty()) {
+                return searchRawPrefix(dsl, query, where, start, rows, collapseByIri);
+            }
             List<SortField<?>> orderBy = query.buildOrderBy();
 
             long count;
@@ -369,15 +528,102 @@ public class OlsSearchClient {
 
             List<String> jsonStrings = readJsonStrings(records);
 
-            Map<String, Map<String, Long>> facets = new LinkedHashMap<>();
-            for (String facetField : query.facetFields) {
-                facets.put(facetField, executeFacetQuery(dsl, facetField, query));
-            }
-
-            return new RawSearchResult(jsonStrings, count, facets);
+            return new RawSearchResult(jsonStrings, count, executeFacets(dsl, query));
         } catch (SQLException e) {
             throw new RuntimeException("Raw search query failed", e);
         }
+    }
+
+    /**
+     * Materialize the narrow, fully filtered hit set for the page, total and facets that use it.
+     * Facets omitting a filter still query their own scope, so the planner can use the original
+     * filter indexes and never has to materialize a wider set just to answer the main search.
+     */
+    private RawSearchResult searchRawPrefix(DSLContext dsl, OlsSearchQuery query, Condition where,
+            int start, int rows, boolean collapseByIri) throws SQLException {
+        Field<Double> score = field("search_score", Double.class);
+        Field<Boolean> defining = field("is_defining_ontology", Boolean.class);
+        Set<Field<?>> matchFields = new LinkedHashSet<>(List.of(ENTITY_ID, query.buildRankExpression(null).as(score)));
+        if (collapseByIri) {
+            matchFields.add(ENTITY_IRI);
+            matchFields.add(defining);
+        }
+
+        var matchingName = DSL.name("search_matches");
+        Table<?> matchingRows = DSL.table(matchingName);
+        Map<String, Field<?>> sharedFacets = new LinkedHashMap<>();
+        for (String facet : query.facetFields) {
+            if (!OlsSearchQuery.isKnownColumn(facet)
+                    || OlsSearchQuery.resolveColumnType(facet) == OlsSearchQuery.ColumnType.TEXT_ARRAY
+                    || query.facetOmitsFilter(facet)) {
+                continue;
+            }
+            Field<?> column = buildFacetField(null, facet);
+            matchFields.add(column);
+            sharedFacets.put(facet, column);
+        }
+
+        var with = dsl.with(matchingName.asMaterialized(dsl.select(matchFields).from(OLS_ENTITIES).where(where)));
+        Table<?> hits = matchingRows;
+        if (collapseByIri) {
+            var heads = DSL.name("search_group_heads").asMaterialized(
+                    dsl.select(ENTITY_ID, score).distinctOn(ENTITY_IRI).from(matchingRows)
+                            .orderBy(ENTITY_IRI.asc(), defining.desc(), score.desc(), ENTITY_ID.asc()));
+            with = with.with(heads);
+            hits = DSL.table(heads.getQualifiedName());
+        }
+
+        var page = dsl.select(ENTITY_ID, score).from(hits).orderBy(score.desc(), ENTITY_ID.asc())
+                .offset(start).limit(rows).asTable("p");
+        Field<String> pageId = field("p", "id", String.class);
+        Field<Double> pageScore = field("p", score.getName(), Double.class);
+
+        Field<String> facetName = field("facet_name", String.class);
+        Field<String> facetKey = field("facet_key", String.class);
+        Field<Long> count = field("result_count", Long.class);
+        Field<String> documentId = field("document_id", String.class);
+        Field<Double> documentScore = field("document_score", Double.class);
+        Field<String> noText = DSL.castNull(String.class);
+        Field<byte[]> noDocument = DSL.castNull(byte[].class);
+        Field<Double> noScore = DSL.castNull(Double.class);
+
+        // Return one total row even if the page is empty. Keep documents in separate binary rows
+        // and use the facet name to identify the bucket rows.
+        var result = with.select(noText.as(facetName), noText.as(facetKey), DSL.count().cast(Long.class).as(count),
+                        noDocument.as(ENTITY_JSON), noText.as(documentId), noScore.as(documentScore))
+                .from(hits)
+                .unionAll(dsl.select(noText, noText, DSL.castNull(Long.class), field("e", "_json", byte[].class),
+                                pageId, pageScore)
+                        .from(page).join(OLS_ENTITIES.as("e")).on(field("e", "id", String.class).eq(pageId)));
+        Map<String, Map<String, Long>> facets = new LinkedHashMap<>();
+        for (String facet : query.facetFields) {
+            facets.put(facet, new LinkedHashMap<>());
+        }
+        for (var facet : sharedFacets.entrySet()) {
+            Field<?> column = facet.getValue();
+            result = result.unionAll(dsl.select(DSL.inline(facet.getKey()), buildFacetKeyField(null, facet.getKey()),
+                            DSL.count().cast(Long.class), noDocument, noText, noScore)
+                    .from(matchingRows).where(column.isNotNull()).groupBy(column));
+        }
+
+        List<String> jsonStrings = new ArrayList<>();
+        long total = 0;
+        for (var record : result.orderBy(facetName.asc(), documentScore.desc(), documentId.asc(), count.desc()).fetch()) {
+            String facet = record.get(facetName);
+            if (facet != null) {
+                facets.get(facet).put(record.get(facetKey), record.get(count));
+            } else if (record.get(documentId) != null) {
+                jsonStrings.add(PostgresClient.decompressJson(record.get(ENTITY_JSON)));
+            } else {
+                total = record.get(count);
+            }
+        }
+        for (String facet : query.facetFields) {
+            if (!sharedFacets.containsKey(facet)) {
+                facets.put(facet, executeFacetQuery(dsl, facet, query));
+            }
+        }
+        return new RawSearchResult(jsonStrings, total, facets);
     }
 
     /**
@@ -699,7 +945,10 @@ public class OlsSearchClient {
     private List<JsonElement> readJsonResults(org.jooq.Result<? extends Record> records, Field<byte[]> jsonField) throws SQLException {
         List<JsonElement> results = new ArrayList<>(records.size());
         for (Record record : records) {
-            results.add(JsonParser.parseString(PostgresClient.decompressJson(record.get(jsonField))));
+            byte[] json = record.get(jsonField);
+            if (json != null) {
+                results.add(JsonParser.parseString(PostgresClient.decompressJson(json)));
+            }
         }
         return results;
     }

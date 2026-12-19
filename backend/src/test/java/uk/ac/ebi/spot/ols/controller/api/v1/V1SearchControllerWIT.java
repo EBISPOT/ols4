@@ -118,6 +118,26 @@ class V1SearchControllerWIT {
         assertThat((Boolean) field(query, "exactMatch")).isEqualTo(true);
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void ignoresEmptyFilters(boolean inclusive) throws Exception {
+        mockMvc.perform(get("/api/search")
+                        .param("q", "liver")
+                        .param("type", "")
+                        .param("slim", "")
+                        .param("childrenOf", "")
+                        .param("allChildrenOf", "")
+                        .param("inclusive", Boolean.toString(inclusive)))
+                .andExpect(status().isOk());
+
+        OlsSearchQuery query = capturedQuery();
+        assertThat(filterValuesList(query, "type")).isEmpty();
+        assertThat(filterValuesList(query, "subset")).isEmpty();
+        assertThat(filterValuesList(query, "hierarchicalParent")).isEmpty();
+        assertThat(filterValuesList(query, "hierarchicalAncestor")).isEmpty();
+        assertThat(anyFilterGroups(query)).isEmpty();
+    }
+
     @Test
     void bindsRepeatedOntologyTypeAndSlimValues() throws Exception {
         mockMvc.perform(get("/api/search")

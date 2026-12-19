@@ -8,6 +8,15 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class ValidationTest {
 
     @Test
+    void reportsTheInvalidLanguage() {
+        IllegalArgumentException exception = assertThrows(
+                IllegalArgumentException.class,
+                () -> Validation.validateLang("en_GB"));
+
+        assertEquals("Invalid language: en_GB", exception.getMessage());
+    }
+
+    @Test
     void reportsTheInvalidOntologyId() {
         IllegalArgumentException exception = assertThrows(
                 IllegalArgumentException.class,

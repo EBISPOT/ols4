@@ -20,6 +20,7 @@ import uk.ac.ebi.spot.ols.repository.helpers.SearchFieldsParser;
 import java.io.IOException;
 import java.util.Collection;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 @Component
@@ -27,6 +28,17 @@ public class EntityRepository {
 
     @Autowired
     OlsSearchClient searchClient;
+
+    @Autowired
+    uk.ac.ebi.spot.ols.repository.postgres.OlsPostgresClient postgresClient;
+
+    public org.springframework.data.domain.Page<JsonElement> getTreeAncestors(String ontologyId, String iri,
+            Pageable pageable, String lang, JsonTransformOptions outputOpts) {
+        Validation.validateOntologyId(ontologyId);
+        Validation.validateLang(lang);
+        return postgresClient.getTreeAncestors(ontologyId.toLowerCase(Locale.ROOT), iri, pageable)
+                .map(e -> JsonTransformer.transformJson(e, lang, outputOpts));
+    }
 
 
     public OlsFacetedResultsPage<JsonElement> find(
@@ -79,7 +91,23 @@ public class EntityRepository {
 
     public OlsFacetedResultsPage<JsonElement> findByOntologyId(
             String ontologyId, Pageable pageable, String lang, String search, String searchFields, String boostFields, String facetFields, boolean exactMatch, Map<String,Collection<String>> properties, JsonTransformOptions outputOpts) throws IOException {
+        var query = buildOntologyQuery(ontologyId, lang, search, searchFields, boostFields, facetFields,
+                exactMatch, properties);
+        return searchClient.searchPaginated(query, pageable)
+                .map(e -> JsonTransformer.transformJson(e, lang, outputOpts));
+    }
 
+    public Map<String, Map<String, Long>> getFacetsByOntologyId(
+            String ontologyId, String lang, String search, String searchFields, String facetFields,
+            boolean exactMatch, Map<String, Collection<String>> properties) {
+        var query = buildOntologyQuery(ontologyId, lang, search, searchFields, null, facetFields,
+                exactMatch, properties);
+        return searchClient.searchFacets(query);
+    }
+
+    private static OlsSearchQuery buildOntologyQuery(
+            String ontologyId, String lang, String search, String searchFields, String boostFields,
+            String facetFields, boolean exactMatch, Map<String, Collection<String>> properties) {
         Validation.validateOntologyId(ontologyId);
         Validation.validateLang(lang);
 
@@ -98,9 +126,7 @@ public class EntityRepository {
         SearchFieldsParser.addFacetFieldsToQuery(query, facetFields);
         DynamicFilterParser.addDynamicFiltersToQuery(query, properties);
 
-        return searchClient.searchPaginated(query, pageable)
-                .map(e -> JsonTransformer.transformJson(e, lang, outputOpts))
-                ;
+        return query;
     }
 
     public JsonElement getByOntologyIdAndIri(String ontologyId, String iri, String lang, JsonTransformOptions outputOpts) throws ResourceNotFoundException {

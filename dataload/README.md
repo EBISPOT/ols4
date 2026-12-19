@@ -32,6 +32,8 @@ Now (after 5-10 mins) you should have a directory full of `.pgbin` files. These 
 
     python3 load_into_postgres.py ./postgres_out ./output_tsv
 
+By default, the loader reads matching `.pgbin` files directly inside the input directory, preserving the production Nextflow behaviour. Pass `--recursive` to include matching files in subdirectories; the local `dev-testing` stack enables this explicitly for its nested testcase output.
+
 Now you should have a PostgreSQL database ready to start!
 
 ## Loading Reports

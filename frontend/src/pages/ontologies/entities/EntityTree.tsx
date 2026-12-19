@@ -5,13 +5,13 @@ import {
   FormControlLabel,
   Radio,
   RadioGroup,
+  Tooltip,
 } from "@mui/material";
-import { useCallback, useEffect, useRef } from "react";
+import { unstable_useId as useId } from "@mui/material/utils";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import urlJoin from "url-join";
 import { useAppDispatch, useAppSelector } from "../../../app/hooks";
 import { theme } from "../../../app/mui";
-import { randomString } from "../../../app/util";
-import Node from "../../../components/Node";
 import Entity from "../../../model/Entity";
 import Ontology from "../../../model/Ontology";
 import {
@@ -22,20 +22,28 @@ import {
   getAncestors,
   getNodeChildren,
   getRootEntities,
+  getSubsets,
+  getTreeMemberCounts,
   hideCounts,
   hideObsolete,
   hideSiblings,
   openNode,
-  resetTreeContent,
-  resetTreeSettings,
+  treeScopeKey,
+  treePreferencesScopeKey,
+  setTreeScope,
+  setTreeRequestContext,
   showCounts,
   showObsolete,
+  showImported,
+  hideImported,
   showSiblings,
-  setSpecificRootIri,
-  getEntity,
-  getDirectChildrenCount,
+  setSelectedSubsets,
 } from "../ontologiesSlice";
 import EntityList from "./EntityList";
+import OntologyTreeView from "./OntologyTreeView";
+
+const importedTermsHelp =
+  "When unchecked, imported terms are hidden unless they are needed to show a path in the tree. These terms appear in grey.";
 
 export default function EntityTree({
   ontology,
@@ -57,232 +65,151 @@ export default function EntityTree({
   apiUrl?: string;
 }) {
   const dispatch = useAppDispatch();
-  const nodesWithChildrenLoaded = useAppSelector(
-    (state) => state.ontologies.nodesWithChildrenLoaded
-  );
-  const nodeChildren = useAppSelector((state) => state.ontologies.nodeChildren);
-  const rootNodes = useAppSelector((state) => state.ontologies.rootNodes);
-  const numPendingTreeRequests = useAppSelector(
-    (state) => state.ontologies.numPendingTreeRequests
-  );
-  const preferredRoots = useAppSelector(
-    (state) => state.ontologies.preferredRoots
-  );
-  const automaticallyExpandedNodes = useAppSelector(
-    (state) => state.ontologies.automaticallyExpandedNodes
-  );
-  const manuallyExpandedNodes = useAppSelector(
-    (state) => state.ontologies.manuallyExpandedNodes
-  );
-  const directChildrenCounts = useAppSelector(
-    (state) => state.ontologies.directChildrenCounts
-  );
-
-  const showObsoleteEnabled = (selectedEntity && selectedEntity.isDeprecated()) ? true : useAppSelector((state) => state.ontologies.displayObsolete);
-
-  const showSiblingsEnabled = useAppSelector(
-    (state) => state.ontologies.displaySiblings
-  );
-  const showCountsEnabled = useAppSelector(
-    (state) => state.ontologies.displayCounts
-  );
-
-  const toggleNode = useCallback(
-    (node: any) => {
-      let isExpanded =
-        manuallyExpandedNodes.indexOf(node.absoluteIdentity) !== -1 ||
-        automaticallyExpandedNodes.indexOf(node.absoluteIdentity) !== -1;
-
-      if (isExpanded) {
-        dispatch(closeNode(node));
-      } else {
-        // Before expanding, check if this node has many direct children
-        if (directChildrenCounts[node.iri] === undefined) {
-          dispatch(
-            getDirectChildrenCount({
-              ontologyId: ontology.getOntologyId(),
-              entityIri: node.iri,
-              entityType: entityType === "entities" ? "classes" : entityType,
-              lang,
-              showObsoleteEnabled,
-              apiUrl,
-            })
-          );
-        }
-        dispatch(openNode(node));
-      }
-    },
-    [
-      dispatch,
-      JSON.stringify(automaticallyExpandedNodes),
-      JSON.stringify(manuallyExpandedNodes),
-      directChildrenCounts,
-      ontology,
-      entityType,
-      lang,
-      showObsoleteEnabled,
-      apiUrl,
-    ]
-  );
-
-  // If the ontology, entity type, selected entity IRI, or lang change, reset the tree settings (including showobsolete/preferred roots)
-  useEffect(() => {
-    dispatch(resetTreeSettings({ entityType, selectedEntity }));
-  }, [
-    dispatch,
-    ontology.getOntologyId(),
-    entityType,
-    selectedEntity?.getIri(),
+  const tree = useAppSelector((state) => state.ontologies);
+  const scopeKey = treeScopeKey(apiUrl, ontology.getOntologyId(), entityType);
+  const ownsScope = tree.treeScopeKey === scopeKey;
+  const preferencesScopeKey = treePreferencesScopeKey(apiUrl, ontology.getOntologyId());
+  const ownsPreferences = tree.treePreferencesScopeKey === preferencesScopeKey;
+  // Effects from this first render must never capture another tree's subsets.
+  const selectedSubsets = ownsScope ? tree.selectedSubsets : [];
+  const subsets = ownsScope ? tree.subsets : [];
+  const filteringBySubsets = selectedSubsets.length > 0 && !specifiedRootIri;
+  const subsetTree = filteringBySubsets ? selectedSubsets : undefined;
+  // Remember the class root choice even if this ontology is first opened on a
+  // different tab. Preferred-root filtering itself only applies to classes.
+  const defaultPreferredRoots = ontology.getPreferredRoots().length > 0;
+  const preferredRoots = entityType === "classes" && (ownsPreferences ? tree.preferredRoots : defaultPreferredRoots);
+  const showObsoleteEnabled = !!selectedEntity?.isDeprecated() || (ownsPreferences && tree.displayObsolete);
+  const showImportedEnabled = !ownsPreferences || tree.displayImported;
+  const importedTermsHelpId = useId();
+  const showSiblingsEnabled = ownsPreferences && tree.displaySiblings;
+  const showCountsEnabled = !ownsPreferences || tree.displayCounts;
+  // Stored totals include hidden obsolete members, including retained connectors.
+  const needsFilteredCounts = filteringBySubsets || !showImportedEnabled || !showObsoleteEnabled;
+  // Ordinary counts retain their existing obsolete-mode restriction.
+  const showNodeCounts = showCountsEnabled && (filteringBySubsets || !showObsoleteEnabled);
+  const requestKey = JSON.stringify([
+    scopeKey, lang, selectedEntity, specifiedRootIri || "", preferredRoots,
+    showObsoleteEnabled, showImportedEnabled, showSiblingsEnabled, subsetTree || [],
   ]);
-
-  // If the ontology, entity type, selected entity, lang OR the showObsoleteEnabled/preferredRoots change, reset the tree content but not the settings
-  useEffect(() => {
-    dispatch(resetTreeContent());
-  }, [
-    dispatch,
-    ontology.getOntologyId(),
-    entityType,
-    JSON.stringify(selectedEntity),
-    showObsoleteEnabled,
-    preferredRoots,
-    lang,
-  ]);
-
-  useEffect(() => {
-    if (selectedEntity) {
-      const entityIri = selectedEntity.getIri();
-      let promise = dispatch(
-        getAncestors({
-          ontologyId: ontology.getOntologyId(),
-          entityType,
-          entityIri,
-          lang,
-          showObsoleteEnabled,
-          showSiblingsEnabled,
-          apiUrl,
-        })
-      );
-      return () => promise.abort(); // component was unmounted
-    } else if (specifiedRootIri) {
-            let promise = dispatch(
-                getAncestors({
-                    ontologyId: ontology.getOntologyId(),
-                    entityType,
-                    entityIri: specifiedRootIri,
-                    lang,
-                    showObsoleteEnabled,
-                    showSiblingsEnabled,
-                    apiUrl,
-                })
-            );
-            return () => promise.abort(); // component was unmounted
-    } else {
-      let promise = dispatch(
-        getRootEntities({
-          ontologyId: ontology.getOntologyId(),
-          entityType,
-          preferredRoots,
-          lang,
-          showObsoleteEnabled,
-          apiUrl,
-        })
-      );
-      return () => promise.abort(); // component was unmounted
-    }
-  }, [
-    dispatch,
-    entityType,
-    JSON.stringify(selectedEntity),
-    ontology.getOntologyId(),
-    preferredRoots,
-    lang,
-    showObsoleteEnabled,
-    specifiedRootIri,
-  ]);
-
-    useEffect(() => {
-        if (specifiedRootIri) {
-            dispatch(
-                getEntity({
-                    ontologyId: ontology.getOntologyId(),
-                    entityIri: specifiedRootIri,
-                    apiUrl: apiUrl,
-                })
-            );
-        }
-    }, [dispatch, specifiedRootIri, ontology.getOntologyId(),]);
-
-    useEffect(() => {
-        if (specifiedRootIri) {
-            dispatch(setSpecificRootIri(specifiedRootIri));
-        }
-    }, [dispatch, specifiedRootIri]);
-
-  const prevNodeChildrenRef = useRef(nodeChildren);
-
-  const haveRelevantPartsChanged = (prev, next) => {
-    if (!prev || !next) return true;
-    const prevKeys = Object.keys(prev);
-    const nextKeys = Object.keys(next);
-    if (prevKeys.length !== nextKeys.length) return true;
-    for (let key of prevKeys) {
-      if (prev[key] !== next[key]) return true;
-    }
-    return false;
-  };
+  const subsetsResultKey = JSON.stringify([scopeKey, lang, showObsoleteEnabled, showImportedEnabled]);
+  const memberCountsResultKey = JSON.stringify([subsetsResultKey, subsetTree || []]);
+  const ownsContent = ownsScope && tree.treeRequestKey === requestKey;
+  const nodesWithChildrenLoaded = ownsContent ? tree.nodesWithChildrenLoaded : [];
+  const nodeChildren = ownsContent ? tree.nodeChildren : {};
+  const requiredPathChildren = ownsContent ? tree.requiredPathChildren : {};
+  const rootNodes = ownsContent ? tree.rootNodes : [];
+  const filteredMemberCounts = ownsContent ? tree.filteredMemberCounts : {};
+  const filteredMemberCountsStatus = ownsContent ? tree.filteredMemberCountsStatus : "idle";
+  const numPendingTreeRequests = ownsContent ? tree.numPendingTreeRequests : 0;
+  const automaticallyExpandedNodes = ownsContent ? tree.automaticallyExpandedNodes : [];
+  const manuallyExpandedNodes = ownsContent ? tree.manuallyExpandedNodes : [];
+  const directChildrenCounts = ownsContent ? tree.directChildrenCounts : {};
+  const rootStatus = ownsContent ? tree.rootStatus : "idle";
+  const requestErrors = ownsContent ? tree.treeRequestErrors : {};
+  // Retry reruns the owning effect with the latest render's settings and abort cleanup.
+  const [rootAttempt, retryRoot] = useState(0);
+  const [countAttempt, retryCounts] = useState(0);
+  const [subsetAttempt, retrySubsets] = useState(0);
+  const [childrenAttempt, retryChildren] = useState(0);
+  const childRequests = useRef(new Map<string, { abort: () => void }>());
 
   useEffect(() => {
-    const prevNodeChildren = prevNodeChildrenRef.current;
-    if (!haveRelevantPartsChanged(prevNodeChildren, nodeChildren)) {
-      return;
-    }
-    let nodesMissingChildren: string[] = manuallyExpandedNodes.filter(
-      (absoluteIdentity) =>
-        nodesWithChildrenLoaded.indexOf(absoluteIdentity) === -1
-    );
+    dispatch(setTreeScope({ scopeKey, preferencesScopeKey, preferredRoots: defaultPreferredRoots }));
+  }, [dispatch, scopeKey, preferencesScopeKey, defaultPreferredRoots]);
 
-    if (showSiblingsEnabled) {
-      nodesMissingChildren = [
-        ...nodesMissingChildren,
-        ...automaticallyExpandedNodes.filter(
-          (absoluteIdentity) =>
-            nodesWithChildrenLoaded.indexOf(absoluteIdentity) === -1
-        ),
-      ];
-    }
-
-    let promises: any = [];
-    for (let absId of nodesMissingChildren) {
-      promises.push(
-        dispatch(
-          getNodeChildren({
-            ontologyId: ontology.getOntologyId(),
-            entityTypePlural: entityType,
-            entityIri: absId.split(";").pop(),
-            absoluteIdentity: absId,
-            lang,
-            includeObsoleteEntities: showObsoleteEnabled,
-            apiUrl,
-          })
-        )
-      );
-    }
-
+  useEffect(() => {
+    dispatch(setTreeRequestContext({ scopeKey, requestKey, memberCountsResultKey }));
+    const pending = childRequests.current;
     return () => {
-      for (let promise of promises) promise.abort(); // component was unmounted
+      pending.forEach((request) => request.abort());
+      pending.clear();
     };
-  }, [
-    dispatch,
-    lang,
-    JSON.stringify(manuallyExpandedNodes),
-    JSON.stringify(automaticallyExpandedNodes),
-    nodeChildren,
-    ontology.getOntologyId(),
-    entityType,
-    preferredRoots,
-    showObsoleteEnabled,
-    showSiblingsEnabled,
-  ]);
+  }, [dispatch, scopeKey, requestKey, memberCountsResultKey]);
+
+  const expandedItems = useMemo(
+    () => Array.from(new Set([...manuallyExpandedNodes, ...automaticallyExpandedNodes])),
+    [manuallyExpandedNodes, automaticallyExpandedNodes]
+  );
+
+  const isWide = useCallback((node: TreeNode) => directChildrenCounts[node.iri] > 1000, [directChildrenCounts]);
+
+  useEffect(() => {
+    const args = {
+      ontologyId: ontology.getOntologyId(), entityType, ontology,
+      preferredRoots, lang, showObsoleteEnabled, showImportedEnabled,
+      subsetTree, apiUrl, treeScopeKey: scopeKey, requestKey, specifiedRootIri,
+    };
+    const promise = selectedEntity || specifiedRootIri
+      ? dispatch(getAncestors({ ...args, selectedEntity, entityIri: selectedEntity?.getIri() || specifiedRootIri }))
+      : dispatch(getRootEntities(args));
+    return () => promise.abort();
+  }, [dispatch, requestKey, rootAttempt]);
+
+  const rootsReady = rootStatus === "succeeded";
+  const hasRoots = rootNodes.length > 0;
+  const canLoadSubsets = rootsReady || hasRoots;
+
+  useEffect(() => {
+    if (!canLoadSubsets || specifiedRootIri || tree.subsetsResultKey === subsetsResultKey) return;
+    const promise = dispatch(getSubsets({
+      ontologyId: ontology.getOntologyId(), entityType, lang,
+      showObsoleteEnabled, showImportedEnabled, apiUrl, treeScopeKey: scopeKey, requestKey,
+      resultKey: subsetsResultKey,
+    }));
+    return () => promise.abort();
+  }, [dispatch, requestKey, canLoadSubsets, subsetAttempt]);
+
+  useEffect(() => {
+    if (!hasRoots || !needsFilteredCounts || !showNodeCounts ||
+        tree.memberCountsResultKey === memberCountsResultKey) return;
+    const promise = dispatch(getTreeMemberCounts({
+      ontologyId: ontology.getOntologyId(), entityType, selectedSubsets: subsetTree, lang,
+      showObsoleteEnabled, showImportedEnabled, apiUrl, treeScopeKey: scopeKey, requestKey,
+      resultKey: memberCountsResultKey,
+    }));
+    return () => promise.abort();
+  }, [dispatch, requestKey, hasRoots, needsFilteredCounts, showNodeCounts, countAttempt]);
+
+  useEffect(() => {
+    if (!ownsContent) return;
+    const openPaths = new Set(expandedItems);
+    // Keep the descendant expansion state for reopening, but stop fetching hidden paths.
+    const expanded = (showSiblingsEnabled ? expandedItems : manuallyExpandedNodes).filter(path => {
+      let parent = path;
+      while (parent.includes(";")) {
+        parent = parent.slice(0, parent.lastIndexOf(";"));
+        if (!openPaths.has(parent)) return false;
+      }
+      return true;
+    });
+    const visiblePaths = new Set(expanded);
+    const loaded = new Set(nodesWithChildrenLoaded);
+    const pending = childRequests.current;
+    pending.forEach((request, path) => {
+      if (visiblePaths.has(path)) return;
+      pending.delete(path);
+      request.abort();
+    });
+    for (const absoluteIdentity of expanded) {
+      if (loaded.has(absoluteIdentity) || pending.has(absoluteIdentity)) continue;
+      const request = dispatch(getNodeChildren({
+        ontologyId: ontology.getOntologyId(), entityTypePlural: entityType,
+        entityIri: absoluteIdentity.split(";").pop(), absoluteIdentity, lang,
+        includeObsoleteEntities: showObsoleteEnabled, includeImportedEntities: showImportedEnabled,
+        apiUrl, subsetTree, treeScopeKey: scopeKey, requestKey,
+      }));
+      pending.set(absoluteIdentity, request);
+      void request.then(() => {
+        if (pending.get(absoluteIdentity) === request) pending.delete(absoluteIdentity);
+      });
+    }
+  }, [dispatch, requestKey, ownsContent, manuallyExpandedNodes, expandedItems, showSiblingsEnabled, childrenAttempt]);
+
+  let toggleShowImported = useCallback(() => {
+    if (showImportedEnabled) dispatch(hideImported());
+    else dispatch(showImported());
+  }, [dispatch, showImportedEnabled]);
 
   let toggleShowObsolete = useCallback(() => {
     if (showObsoleteEnabled) dispatch(hideObsolete());
@@ -299,135 +226,120 @@ export default function EntityTree({
     else dispatch(showCounts());
   }, [dispatch, showCountsEnabled]);
 
-  function renderNodeChildren(
-    children: TreeNode[],
-    debugNumIterations: number
-  ) {
-    if (debugNumIterations > 100) {
-      throw new Error("probable cyclic tree (renderNodeChildren)");
-    }
-    const childrenCopy = [...children];
-    childrenCopy.sort((a, b) => {
-      const titleA = a?.title ? a.title.toString().toUpperCase() : "";
-      const titleB = b?.title ? b.title.toString().toUpperCase() : "";
-      return titleA === titleB ? 0 : titleA > titleB ? 1 : -1;
-    });
-    const childrenSorted = childrenCopy.filter(
-      (child, i, arr) =>
-        !i || child.absoluteIdentity !== arr[i - 1].absoluteIdentity
-    );
+  let toggleSubset = useCallback(
+    (subsetIri: string) => {
+      dispatch(
+        setSelectedSubsets(
+          selectedSubsets.includes(subsetIri)
+            ? selectedSubsets.filter((iri) => iri !== subsetIri)
+            : [...selectedSubsets, subsetIri]
+        )
+      );
+    },
+    [dispatch, selectedSubsets]
+  );
+
+  function renderLabel(node: TreeNode) {
+    const numDescendants = needsFilteredCounts
+      ? filteredMemberCounts[node.iri]
+      : Math.max(node.numHierarchicalDescendants, node.numDescendants);
+    const relationIcon = node.childRelationToParent === "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
+      ? { file: "instance.svg", alt: "Instance of" }
+      : ["http://purl.obolibrary.org/obo/BFO_0000050", "http://purl.obolibrary.org/obo/ms#part_of"]
+        .includes(node.childRelationToParent || "")
+        ? { file: "part.svg", alt: "Part of" }
+        : undefined;
     return (
-      <ul
-        role="group"
-        className="jstree-container-ul jstree-children jstree-no-icons"
-      >
-        {childrenSorted.map((childNode: TreeNode, i) => {
-          const isExpanded =
-            manuallyExpandedNodes.indexOf(childNode.absoluteIdentity) !== -1 ||
-            automaticallyExpandedNodes.indexOf(childNode.absoluteIdentity) !==
-              -1;
-          const isLast = i === childrenSorted!.length - 1;
-          const highlight =
-            (selectedEntity && childNode.iri === selectedEntity.getIri()) ||
-            false;
-          return (
-            <Node
-              expandable={childNode.expandable}
-              expanded={isExpanded}
-              highlight={highlight}
-              isLast={isLast}
-              onClick={() => {
-                toggleNode(childNode);
-              }}
-              key={randomString()}
-            >
-              {childNode.childRelationToParent ===
-                  "http://purl.obolibrary.org/obo/BFO_0000050" && (
-                <img
-                  className="mr-1"
-                  src={urlJoin(process.env.PUBLIC_URL!, "/part.svg")}
-                  style={{ height: "1em", display: "inline" }}
-                />
-              )}
-              {childNode.childRelationToParent ===
-                  "http://purl.obolibrary.org/obo/ms#part_of" && (
-                      <img
-                          className="mr-1"
-                          src={urlJoin(process.env.PUBLIC_URL!, "/part.svg")}
-                          style={{ height: "1em", display: "inline" }}
-                      />
-              )}
-              {childNode.childRelationToParent ===
-                "http://www.w3.org/1999/02/22-rdf-syntax-ns#type" && (
-                <img
-                  className="mr-1"
-                  src={urlJoin(process.env.PUBLIC_URL!, "/instance.svg")}
-                  style={{ height: "1em", display: "inline" }}
-                />
-              )}
-              <TreeLink
-                ontology={ontology}
-                entity={childNode.entity}
-                title={childNode.title}
-                lang={lang}
-                onNavigateToEntity={onNavigateToEntity}
-                onNavigateToOntology={onNavigateToOntology}
-              />
-              {!showObsoleteEnabled &&
-                showCountsEnabled &&
-                getNumDescendants(childNode.numHierarchicalDescendants, childNode.numDescendants) > 0 && (
-                  <span style={{ color: "gray" }}>
-                    {" (" + (getNumDescendants(childNode.numHierarchicalDescendants, childNode.numDescendants)).toLocaleString() + ")"}
-                  </span>
-                )}
-              {isExpanded && (() => {
-                const directChildCount = directChildrenCounts[childNode.iri];
-                if (directChildCount !== undefined && directChildCount > 1000) {
-                  // Show EntityList for nodes with >1000 direct children
-                  return (
-                    <div className="ml-4">
-                      <EntityList
-                        ontologyId={ontology.getOntologyId()}
-                        entityType={entityType === "entities" ? "classes" : entityType}
-                        parentEntityIri={childNode.iri}
-                        lang={lang}
-                        showObsoleteEnabled={showObsoleteEnabled}
-                        onNavigateToEntity={(ontologyId, entity) => {
-                          if (entity.getOntologyId() === ontologyId) {
-                            onNavigateToEntity(ontology, entity);
-                          } else {
-                            onNavigateToOntology(entity.getOntologyId(), entity);
-                          }
-                        }}
-                        title="Direct Children"
-                      />
-                    </div>
-                  );
-                } else {
-                  // Show regular tree for nodes with ≤1000 direct children
-                  return renderNodeChildren(
-                    nodeChildren[childNode.absoluteIdentity] || [],
-                    debugNumIterations + 1
-                  );
-                }
-              })()}
-            </Node>
-          );
-        })}
-      </ul>
+      <>
+        {relationIcon && (
+          <img className="ols-tree-relation" src={urlJoin(process.env.PUBLIC_URL!, relationIcon.file)} alt={relationIcon.alt} />
+        )}
+        <TreeLink
+          ontology={ontology}
+          entity={node.entity}
+          title={node.title}
+          importedContext={!showImportedEnabled && !node.entity.isCanonical()}
+          obsoleteContext={!showObsoleteEnabled && node.entity.isDeprecated()}
+          onNavigateToEntity={onNavigateToEntity}
+          onNavigateToOntology={onNavigateToOntology}
+        />
+        {showNodeCounts && (needsFilteredCounts &&
+          (filteredMemberCountsStatus === "idle" || filteredMemberCountsStatus === "loading")
+          ? <span style={{ color: "gray" }} aria-label="Descendant count loading">{" (…)"}</span>
+          : numDescendants > 0 && (
+            <span style={{ color: "gray" }}>{" (" + numDescendants.toLocaleString() + ")"}</span>
+          ))}
+      </>
     );
   }
+
+  function renderDetails(node: TreeNode) {
+    const failed = requestErrors[`ontologies_node_children:${node.absoluteIdentity}`];
+    const wide = isWide(node);
+    if (!failed && !wide) return null;
+
+    return (
+      <>
+        {failed && (
+          <div role="alert">Unable to load children. <button type="button" className="link-default" onClick={() => retryChildren(n => n + 1)}>Retry children</button></div>
+        )}
+        {wide && (
+          <EntityList
+            ontologyId={ontology.getOntologyId()}
+            entityType={entityType === "entities" ? "classes" : entityType}
+            parentEntityIri={node.iri}
+            tableKey={node.absoluteIdentity}
+            lang={lang}
+            showObsoleteEnabled={showObsoleteEnabled}
+            subsetTree={subsetTree}
+            apiUrl={apiUrl}
+            showImportedEnabled={showImportedEnabled}
+            treeScopeKey={scopeKey}
+            requestKey={requestKey}
+            onNavigateToEntity={(ontologyId, entity) => {
+              if (entity.getOntologyId() === ontologyId) {
+                onNavigateToEntity(ontology, entity);
+              } else {
+                onNavigateToOntology(entity.getOntologyId(), entity);
+              }
+            }}
+            title="Direct Children"
+          />
+        )}
+      </>
+    );
+  }
+
   return (
     <ThemeProvider theme={theme}>
       <div className="flex flex-col-reverse lg:grid lg:grid-cols-3 lg:gap-4">
         {rootNodes ? (
           <div className="lg:col-span-2 relative">
-            <div
-              className="px-3 pb-3 jstree jstree-1 jstree-proton overflow-x-auto"
-              role="tree"
-            >
-              {renderNodeChildren(rootNodes, 0)}
-            </div>
+            {rootStatus === "failed" && (
+              <div role="alert">{hasRoots ? "Unable to load all tree roots." : "Unable to load the tree."} <button type="button" className="link-default" onClick={() => retryRoot(n => n + 1)}>Retry tree</button></div>
+            )}
+            {rootStatus === "loading" && <p role="status">{hasRoots ? "Loading more tree roots…" : "Loading tree…"}</p>}
+            {rootStatus === "succeeded" && rootNodes.length === 0 && <p role="status">No terms match the current tree settings.</p>}
+            {showNodeCounts && needsFilteredCounts && filteredMemberCountsStatus === "failed" && (
+              <div role="alert">Unable to load descendant counts. <button type="button" className="link-default" onClick={() => retryCounts(n => n + 1)}>Retry counts</button></div>
+            )}
+            {hasRoots && (
+              <div className="px-3 pb-3 overflow-x-auto">
+                <OntologyTreeView
+                  key={requestKey}
+                  roots={rootNodes}
+                  childrenByPath={nodeChildren}
+                  requiredByPath={requiredPathChildren}
+                  expandedItems={expandedItems}
+                  selectedIri={selectedEntity?.getIri()}
+                  isWide={isWide}
+                  setExpanded={(node, expanded) => dispatch(expanded ? openNode(node) : closeNode(node))}
+                  activate={node => onNavigateToEntity(ontology, node.entity)}
+                  renderLabel={renderLabel}
+                  renderDetails={renderDetails}
+                />
+              </div>
+            )}
             {numPendingTreeRequests > 0 ? (
               <div className="absolute spinner-default w-7 h-7 -top-1 -left-4 z-auto" />
             ) : null}
@@ -461,8 +373,8 @@ export default function EntityTree({
           <FormControlLabel
             control={
               <Checkbox
-                disabled={showObsoleteEnabled}
-                checked={!showObsoleteEnabled && showCountsEnabled}
+                disabled={showObsoleteEnabled && !filteringBySubsets}
+                checked={(!showObsoleteEnabled || filteringBySubsets) && showCountsEnabled}
                 onClick={toggleShowCounts}
               />
             }
@@ -477,6 +389,19 @@ export default function EntityTree({
             }
             label="Show obsolete terms"
           />
+          <Tooltip title={importedTermsHelp} describeChild>
+            <FormControlLabel
+              control={
+                <Checkbox
+                  checked={showImportedEnabled}
+                  onClick={toggleShowImported}
+                  inputProps={{ "aria-describedby": importedTermsHelpId }}
+                />
+              }
+              label="Show imported terms in tree"
+            />
+          </Tooltip>
+          <span id={importedTermsHelpId} hidden>{importedTermsHelp}</span>
           {selectedEntity && (
             <FormControlLabel
               control={
@@ -488,34 +413,58 @@ export default function EntityTree({
               label="Show all siblings"
             />
           )}
+          {requestErrors.ontologies_subsets && !specifiedRootIri && (
+            <div role="alert">Unable to load subset filters. <button type="button" className="link-default" onClick={() => retrySubsets(n => n + 1)}>Retry subset filters</button></div>
+          )}
+          {subsets.length > 0 && !specifiedRootIri && (
+            <details open className="mt-2">
+              <summary className="py-2 link-default">
+                {"Filter by subset (" + subsets.length + ")"}
+              </summary>
+              <div className="flex flex-col max-h-60 overflow-y-auto">
+                {subsets.map((subset) => (
+                  <FormControlLabel
+                    key={subset.iri}
+                    title={subset.iri}
+                    control={
+                      <Checkbox
+                        checked={selectedSubsets.includes(subset.iri)}
+                        onClick={() => toggleSubset(subset.iri)}
+                      />
+                    }
+                    label={
+                      <>
+                        {subset.label}
+                        <span style={{ color: "gray" }}>
+                          {" (" + subset.numMembers.toLocaleString() + ")"}
+                        </span>
+                      </>
+                    }
+                  />
+                ))}
+              </div>
+            </details>
+          )}
         </div>
       </div>
     </ThemeProvider>
   );
 }
 
-function getNumDescendants(hierarchicalDescendents: number, descendents: number): number {
-    if (descendents === hierarchicalDescendents) {
-        return descendents;
-    } else if (descendents > hierarchicalDescendents) {
-        return descendents;
-    } else {
-        return hierarchicalDescendents;
-    }
-}
-
 function TreeLink({
   ontology,
   entity,
   title,
-  lang,
+  importedContext,
+  obsoleteContext,
   onNavigateToEntity,
   onNavigateToOntology,
 }: {
   ontology: Ontology;
   entity: Entity;
   title: string;
-  lang: string;
+  importedContext: boolean;
+  obsoleteContext: boolean;
   onNavigateToEntity: (ontology: Ontology, entity: Entity) => void;
   onNavigateToOntology: (ontologyId: string, entity: Entity) => void;
 }) {
@@ -526,16 +475,22 @@ function TreeLink({
   return (
     <span>
       <a
-        title={`${title} [${entity.getIri()}]`}
-        className={"link-default"}
+        title={`${title} [${entity.getIri()}]${obsoleteContext ? ' (obsolete ancestry context)' : ''}`}
+        className={importedContext ? "link-default imported-tree-link" : "link-default"}
         onClick={() => onNavigateToEntity(ontology, entity)}
       >
         {title}
       </a>
+      {obsoleteContext && (
+        <span className="ml-1 text-sm text-gray-600" title="Obsolete term retained to show the ancestry path">
+          {" (obsolete ancestry context)"}
+        </span>
+      )}
       {definedBy.length > 0 &&
         definedBy.map((definingOntology) => {
           return (
             <span
+              key={definingOntology}
               onClick={() => onNavigateToOntology(definingOntology, entity)}
               title={definingOntology.toUpperCase()}
               className="mx-1 link-ontology px-2 py-0.5 rounded-md text-sm text-white uppercase ml-1"

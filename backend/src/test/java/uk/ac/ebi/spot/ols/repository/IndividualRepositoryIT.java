@@ -4,6 +4,8 @@ import com.google.gson.JsonElement;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -142,32 +144,38 @@ class IndividualRepositoryIT {
     @Test
     void returnsActiveClassIndividualsAndCanIncludeObsoleteMembers() throws Exception {
         OlsFacetedResultsPage<JsonElement> active = repository.getIndividualsOfClass(
-                "efo", LIVER_CLASS, PageRequest.of(0, 20), false, "en",
+                "efo", LIVER_CLASS, PageRequest.of(0, 20), false, true, null, "en",
                 new JsonTransformOptions());
         OlsFacetedResultsPage<JsonElement> all = repository.getIndividualsOfClass(
-                "efo", LIVER_CLASS, PageRequest.of(0, 20), true, "en",
+                "efo", LIVER_CLASS, PageRequest.of(0, 20), true, true, null, "en",
                 new JsonTransformOptions());
 
         assertThat(iris(active)).containsExactly(EFO_INDIVIDUAL);
         assertThat(iris(all)).containsExactly(EFO_INDIVIDUAL, OBSOLETE_EFO_INDIVIDUAL);
     }
 
-    @Test
-    void returnsIndividualHierarchyAndCanIncludeObsoleteChildren() {
+    @ParameterizedTest
+    @ValueSource(strings = {"efo", "EFO", "EfO"})
+    void returnsIndividualHierarchyAndCanIncludeObsoleteChildren(String ontologyId) {
         PageRequest page = PageRequest.of(0, 20);
         JsonTransformOptions options = new JsonTransformOptions();
 
         Page<JsonElement> active = repository.getHierarchicalChildrenByOntologyId(
-                "efo", page, EFO_INDIVIDUAL, false, "en", options);
+                ontologyId, page, EFO_INDIVIDUAL, false, true, null, "en", options);
         Page<JsonElement> all = repository.getHierarchicalChildrenByOntologyId(
-                "efo", page, EFO_INDIVIDUAL, true, "en", options);
+                ontologyId, page, EFO_INDIVIDUAL, true, true, null, "en", options);
         Page<JsonElement> ancestors = repository.getHierarchicalAncestorsByOntologyId(
-                "efo", page, SECOND_EFO_INDIVIDUAL, false, "en", options);
+                ontologyId, page, SECOND_EFO_INDIVIDUAL, false, true, "en", options);
+        // The only active hierarchical child is not defined by this ontology, so
+        // includeImported=false filters it out.
+        Page<JsonElement> definingOnly = repository.getHierarchicalChildrenByOntologyId(
+                ontologyId, page, EFO_INDIVIDUAL, false, false, null, "en", options);
 
         assertThat(iris(active)).containsExactly(SECOND_EFO_INDIVIDUAL);
         assertThat(iris(all)).containsExactly(
                 SECOND_EFO_INDIVIDUAL, OBSOLETE_EFO_INDIVIDUAL);
         assertThat(iris(ancestors)).containsExactly(EFO_INDIVIDUAL);
+        assertThat(iris(definingOnly)).isEmpty();
     }
 
     @Test
@@ -184,19 +192,19 @@ class IndividualRepositoryIT {
                 "efo/unsafe", EFO_INDIVIDUAL, "en", options))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> repository.getIndividualsOfClass(
-                "efo", LIVER_CLASS, page, false, "en_US", options))
+                "efo", LIVER_CLASS, page, false, true, null, "en_US", options))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> repository.getHierarchicalChildrenByOntologyId(
-                "efo/unsafe", page, EFO_INDIVIDUAL, false, "en", options))
+                "efo/unsafe", page, EFO_INDIVIDUAL, false, true, null, "en", options))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> repository.getHierarchicalChildrenByOntologyId(
-                "efo", page, EFO_INDIVIDUAL, false, "en_US", options))
+                "efo", page, EFO_INDIVIDUAL, false, true, null, "en_US", options))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> repository.getHierarchicalAncestorsByOntologyId(
-                "efo/unsafe", page, SECOND_EFO_INDIVIDUAL, false, "en", options))
+                "efo/unsafe", page, SECOND_EFO_INDIVIDUAL, false, true, "en", options))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> repository.getHierarchicalAncestorsByOntologyId(
-                "efo", page, SECOND_EFO_INDIVIDUAL, false, "en_US", options))
+                "efo", page, SECOND_EFO_INDIVIDUAL, false, true, "en_US", options))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 

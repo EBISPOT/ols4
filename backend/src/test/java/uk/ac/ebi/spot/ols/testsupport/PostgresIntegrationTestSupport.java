@@ -501,7 +501,11 @@ public final class PostgresIntegrationTestSupport {
     }
 
     public static SearchClientHandle createSearchClient(PostgreSQLContainer<?> container) {
-        PostgresClient postgresClient = createPostgresClient(container);
+        return createSearchClient(container, "public");
+    }
+
+    public static SearchClientHandle createSearchClient(PostgreSQLContainer<?> container, String schema) {
+        PostgresClient postgresClient = createPostgresClient(container, schema);
         return new SearchClientHandle(createSearchClient(postgresClient), postgresClient);
     }
 
@@ -655,13 +659,17 @@ public final class PostgresIntegrationTestSupport {
     }
 
     private static PostgresClient createPostgresClient(PostgreSQLContainer<?> container) {
+        return createPostgresClient(container, "public");
+    }
+
+    private static PostgresClient createPostgresClient(PostgreSQLContainer<?> container, String schema) {
         PostgresClient postgresClient = new PostgresClient();
         ReflectionTestUtils.setField(postgresClient, "host", container.getHost());
         ReflectionTestUtils.setField(postgresClient, "port", container.getMappedPort(5432));
         ReflectionTestUtils.setField(postgresClient, "database", container.getDatabaseName());
         ReflectionTestUtils.setField(postgresClient, "user", container.getUsername());
         ReflectionTestUtils.setField(postgresClient, "password", container.getPassword());
-        ReflectionTestUtils.setField(postgresClient, "schema", "public");
+        ReflectionTestUtils.setField(postgresClient, "schema", schema);
         ReflectionTestUtils.setField(postgresClient, "maxPoolSize", MAX_POOL_SIZE);
         ReflectionTestUtils.setField(postgresClient, "minIdle", 0);
         postgresClient.init();
@@ -676,6 +684,26 @@ public final class PostgresIntegrationTestSupport {
 
     private static void executeProductionSchema(Connection connection)
             throws IOException, InterruptedException, SQLException {
+        try (Statement statement = connection.createStatement()) {
+            statement.execute(generateProductionSchema());
+        }
+    }
+
+    public static void materializeTreeRelationshipKinds(Connection connection)
+            throws IOException, InterruptedException, SQLException {
+        String sql = generateProductionSchema("--with-tree-relationship-kinds");
+        String marker = "-- SECTION: tree_relationship_kinds\n";
+        int start = sql.indexOf(marker);
+        if (start < 0) {
+            throw new IllegalStateException("Missing production tree relationship kinds section");
+        }
+        int end = sql.indexOf("-- SECTION:", start + marker.length());
+        try (Statement statement = connection.createStatement()) {
+            statement.execute(sql.substring(start + marker.length(), end < 0 ? sql.length() : end));
+        }
+    }
+
+    private static String generateProductionSchema(String... options) throws IOException, InterruptedException {
         Path repositoryRoot = Path.of(System.getProperty("maven.multiModuleProjectDirectory", ".."));
         Path schemaGenerator = repositoryRoot.resolve("dataload/create_postgres_schema.py").normalize();
         if (!Files.isRegularFile(schemaGenerator)) {
@@ -689,6 +717,7 @@ public final class PostgresIntegrationTestSupport {
             processBuilder.command().add("--filter-property");
             processBuilder.command().add(property);
         }
+        processBuilder.command().addAll(List.of(options));
         Process process = processBuilder.start();
         String sql;
         String error;
@@ -702,9 +731,7 @@ public final class PostgresIntegrationTestSupport {
                     "Production schema generator exited with " + exitCode + ": " + error);
         }
 
-        try (Statement statement = connection.createStatement()) {
-            statement.execute(sql);
-        }
+        return sql;
     }
 
     private static void loadOntologyFixture(Connection connection) throws IOException, SQLException {

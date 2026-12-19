@@ -1,6 +1,7 @@
 docs/superpowers/
 *.class
 *.jar
+dependency-reduced-pom.xml
 out.json
 target
 .idea
@@ -12,6 +13,7 @@ testcases_expected_output_api_backup
 *.iml
 output/*
 .venv
+.teststack/
 
 frontend/dist/bundle.js.map
 frontend/dist/ols-release.json

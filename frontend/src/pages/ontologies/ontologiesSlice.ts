@@ -1,4 +1,5 @@
 import {
+  Draft,
   createAction,
   createAsyncThunk,
   createSlice,
@@ -11,13 +12,28 @@ import Ontology from "../../model/Ontology";
 import createTreeFromEntities from "./entities/createTreeFromEntities";
 
 const RDF_TYPE_IRI = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
+const SUBSET_PROPERTY_IRI =
+  "http://www.geneontology.org/formats/oboInOwl#SubsetProperty";
 
 export interface OntologiesState {
+  treeScopeKey: string | null;
+  treePreferencesScopeKey: string | null;
+  treeRequestKey: string | null;
+  rootStatus: "idle" | "loading" | "succeeded" | "failed";
+  treeRequestErrors: Record<string, boolean>;
+  treeRequests: Record<string, { requestId: string; loading: boolean }>;
   ontology: Ontology | undefined;
   entity: Entity | undefined;
   nodesWithChildrenLoaded: string[];
   nodeChildren: any;
+  requiredPathChildren: Record<string, TreeNode[]>;
   rootNodes: TreeNode[];
+  subsets: SubsetOption[];
+  subsetsResultKey: string | null;
+  memberCountsResultKey: string | null;
+  selectedSubsets: string[];
+  filteredMemberCounts: { [iri: string]: number };
+  filteredMemberCountsStatus: "idle" | "loading" | "succeeded" | "failed";
   ontologies: Ontology[];
   totalOntologies: number;
   entities: Entity[];
@@ -32,6 +48,7 @@ export interface OntologiesState {
   relatedFrom: Entity[] | null;
   loadingRelatedFrom: boolean;
   directChildrenCounts: { [key: string]: number };
+  directChildrenTables: Record<string, { elements: Entity[]; totalElements: number; loading: boolean }>;
   directChildrenEntities: Entity[];
   totalDirectChildrenEntities: number;
   loadingDirectChildrenEntities: boolean;
@@ -39,6 +56,7 @@ export interface OntologiesState {
   manuallyExpandedNodes: string[];
   preferredRoots: boolean;
   displayObsolete: boolean;
+  displayImported: boolean;
   displaySiblings: boolean;
   displayCounts: boolean;
   errorMessage: string;
@@ -55,13 +73,31 @@ export interface TreeNode {
   parentRelationToChild: string | null; // if applicable, relation from the parent node to this node (e.g. has_part)
   childRelationToParent: string | null; // if applicable, relation from this node to the parent node (e.g. part_of)
 }
+export interface SubsetOption {
+  iri: string;
+  label: string;
+  numMembers: number;
+}
 
 const initialState: OntologiesState = {
+  treeScopeKey: null,
+  treePreferencesScopeKey: null,
+  treeRequestKey: null,
+  treeRequests: {},
+  treeRequestErrors: {},
+  rootStatus: "idle",
   ontology: undefined,
   entity: undefined,
   nodesWithChildrenLoaded: [],
   nodeChildren: {},
+  requiredPathChildren: {},
   rootNodes: [],
+  subsets: [],
+  subsetsResultKey: null,
+  memberCountsResultKey: null,
+  selectedSubsets: [],
+  filteredMemberCounts: {},
+  filteredMemberCountsStatus: "idle",
   ontologies: [],
   totalOntologies: 0,
   entities: [],
@@ -76,6 +112,7 @@ const initialState: OntologiesState = {
   relatedFrom: null,
   loadingRelatedFrom: false,
   directChildrenCounts: {},
+  directChildrenTables: {},
   directChildrenEntities: [],
   totalDirectChildrenEntities: 0,
   loadingDirectChildrenEntities: false,
@@ -83,17 +120,96 @@ const initialState: OntologiesState = {
   manuallyExpandedNodes: [],
   preferredRoots: false,
   displayObsolete: false,
+  displayImported: true,
   displaySiblings: false,
   displayCounts: true,
   errorMessage: "",
   specificRootIri: "",
 };
 
+// Results and subsets stay type-specific; display choices follow mixed class /
+// individual navigation and explicit tab changes within the same API/ontology.
+export const treeScopeKey = (apiUrl: string | undefined, ontologyId: string, entityType: string) =>
+  JSON.stringify([apiUrl || "", ontologyId, entityType]);
+export const treePreferencesScopeKey = (apiUrl: string | undefined, ontologyId: string) =>
+  JSON.stringify([apiUrl || "", ontologyId]);
+export const setTreeScope = createAction<{
+  scopeKey: string; preferencesScopeKey: string; preferredRoots: boolean;
+}>("ontologies_set_tree_scope");
+export const setTreeRequestContext = createAction<{
+  scopeKey: string; requestKey: string; memberCountsResultKey?: string;
+}>(
+  "ontologies_set_tree_request_context"
+);
+
+function clearTreeContent(state: Draft<OntologiesState>, keepMemberCounts = false) {
+  state.nodesWithChildrenLoaded = [];
+  state.nodeChildren = {};
+  state.requiredPathChildren = {};
+  state.rootNodes = [];
+  state.automaticallyExpandedNodes = [];
+  state.manuallyExpandedNodes = [];
+  state.directChildrenCounts = {};
+  state.directChildrenTables = {};
+  state.directChildrenEntities = [];
+  state.totalDirectChildrenEntities = 0;
+  state.loadingDirectChildrenEntities = false;
+  if (!keepMemberCounts) {
+    state.filteredMemberCounts = {};
+    state.filteredMemberCountsStatus = "idle";
+    state.memberCountsResultKey = null;
+  }
+  state.treeRequests = {};
+  state.treeRequestErrors = {};
+  state.rootStatus = "idle";
+  state.numPendingTreeRequests = 0;
+}
+
+function ownsTreeRequest(state: Draft<OntologiesState>, arg: any) {
+  return arg.treeScopeKey === state.treeScopeKey && arg.requestKey === state.treeRequestKey;
+}
+
+// Reject effects captured by an earlier render before they can issue a fetch.
+const treeThunkOptions = {
+  condition: (arg: any, { getState }: any) => ownsTreeRequest(getState().ontologies, arg),
+};
+
+// absolute path distinguishes the same parent shown on two branches of one tree.
+export const directChildrenTableKey = (arg: { tableKey?: string; entityType?: string; entityIri?: string }) =>
+  arg.tableKey || JSON.stringify([arg.entityType, arg.entityIri]);
+
+function treeRequestSlot(action: any): string {
+  const type = action.type.slice(0, action.type.lastIndexOf("/"));
+  const arg = action.meta.arg;
+  if (type === "ontologies_direct_children_entities") return `${type}:${directChildrenTableKey(arg)}`;
+  if (type === "ontologies_node_children") return `${type}:${arg.absoluteIdentity}`;
+  return type;
+}
+
+function startTreeRequest(state: Draft<OntologiesState>, action: any, loading = false) {
+  if (!ownsTreeRequest(state, action.meta.arg)) return false;
+  const slot = treeRequestSlot(action);
+  if (state.treeRequests[slot]?.loading) --state.numPendingTreeRequests;
+  delete state.treeRequestErrors[slot];
+  state.treeRequests[slot] = { requestId: action.meta.requestId, loading };
+  if (loading) ++state.numPendingTreeRequests;
+  return true;
+}
+
+function finishTreeRequest(state: Draft<OntologiesState>, action: any) {
+  if (!ownsTreeRequest(state, action.meta.arg)) return false;
+  const slot = treeRequestSlot(action);
+  const request = state.treeRequests[slot];
+  if (request?.requestId !== action.meta.requestId) return false;
+  if (request.loading) --state.numPendingTreeRequests;
+  delete state.treeRequests[slot];
+  if (action.type.endsWith("/rejected") && !action.meta.aborted && !action.meta.condition) {
+    state.treeRequestErrors[slot] = true;
+  }
+  return true;
+}
+
 export const resetTreeContent = createAction("ontologies_tree_reset_content");
-export const resetTreeSettings = createAction<{
-  entityType: string;
-  selectedEntity?: Entity;
-}>("ontologies_tree_reset_settings");
 
 export const enablePreferredRoots = createAction(
   "ontologies_preferred_enabled"
@@ -106,12 +222,110 @@ export const closeNode = createAction<TreeNode>("ontologies_node_close");
 
 export const showObsolete = createAction("ontologies_show_obsolete");
 export const hideObsolete = createAction("ontologies_hide_obsolete");
+export const showImported = createAction("ontologies_show_imported");
+export const hideImported = createAction("ontologies_hide_imported");
 
 export const showSiblings = createAction("ontologies_show_siblings");
 export const hideSiblings = createAction("ontologies_hide_siblings");
 
 export const showCounts = createAction("ontologies_show_counts");
 export const hideCounts = createAction("ontologies_hide_counts");
+
+export const setSelectedSubsets = createAction<string[]>(
+  "ontologies_set_selected_subsets"
+);
+
+// One tree contract for roots, expansions and paginated child fallback. Counts of
+// members keep using direct native/subset filters instead of counting connectors.
+function treeContextParams(subsetTree?: string[]): Record<string, string> {
+  return {
+    ...(subsetTree?.length ? { subsetTree: subsetTree.join(",") } : {}),
+    treeContext: "true",
+  };
+}
+// Tree requests ask for nodes, not documents: identity, label, parent links, child
+// flags and counts (the backend's view=tree). The full documents made a page of
+// 1000 cohorts 38 MB. Listings that show descriptions keep the full view.
+const TREE_NODE_VIEW = { view: "tree" };
+const TREE_PAGE_SIZE = 1000;
+const ROOT_ENTITIES_REQUEST = "ontologies_roots";
+
+type RootEntities = {
+  entityType: string;
+  rootTerms: Entity[] | null;
+  classesWithIndividuals: Entity[] | null;
+  orphanedIndividuals: Entity[] | null;
+};
+
+const receiveFirstTreeRoots = createAction<{
+  roots: RootEntities;
+  treeScopeKey: string;
+  requestKey: string;
+  requestId: string;
+  preferredRoots: boolean;
+  ontology: Ontology;
+  specifiedRootIri: string;
+}>("ontologies_roots_first_page");
+
+function setLoadedRoots(state: Draft<OntologiesState>, roots: RootEntities,
+    { preferredRoots, ontology, specifiedRootIri }: Pick<ReturnType<typeof receiveFirstTreeRoots>["payload"],
+      "preferredRoots" | "ontology" | "specifiedRootIri">) {
+  const { rootTerms, classesWithIndividuals, orphanedIndividuals } = roots;
+  const { rootNodes, nodeChildren, automaticallyExpandedNodes } = createTreeFromEntities(
+    [...(rootTerms || []), ...(classesWithIndividuals || []), ...(orphanedIndividuals || [])],
+    preferredRoots, ontology, specifiedRootIri
+  );
+
+  // A user may expand or close branches before the remaining roots arrive.
+  const newExpandedPaths = Array.from(automaticallyExpandedNodes).filter(path => !state.nodeChildren[path]?.length);
+  for (const path of state.nodesWithChildrenLoaded) {
+    nodeChildren[path] = state.nodeChildren[path];
+  }
+  state.rootNodes = rootNodes;
+  state.nodeChildren = nodeChildren;
+  state.automaticallyExpandedNodes = Array.from(new Set([...state.automaticallyExpandedNodes, ...newExpandedPaths]));
+}
+
+// A deployment may cap the requested page size. Start with the returned page
+// metadata, then read the remaining pages in bounded batches and in server order.
+async function readTreePages(
+  first: Page<any>,
+  loadPage: (page: number) => Promise<Page<any>>,
+  limit = Infinity
+): Promise<any[]> {
+  const pages = first.elements.length
+    ? Math.min(first.totalPages, Math.ceil(limit / first.elements.length))
+    : first.totalPages;
+  const elements = [...first.elements];
+  const batchSize = 4;
+  for (let page = 1; page < pages; page += batchSize) {
+    const next = await Promise.all(Array.from(
+      { length: Math.min(batchSize, pages - page) },
+      (_, index) => loadPage(page + index)
+    ));
+    for (const response of next) elements.push(...response.elements);
+  }
+  return elements.slice(0, limit);
+}
+
+function treePageLoader(
+  path: string, params: Record<string, string>, apiUrl: string | undefined, signal: AbortSignal
+) {
+  return (page: number) => {
+    signal.throwIfAborted();
+    return getPaginated<any>(
+      path, { ...params, ...(page ? { page: String(page) } : {}) }, apiUrl, { signal }
+    );
+  };
+}
+
+function treeChildrenRoute(ontologyId: string, entityType: string, entityIri: string) {
+  const iri = encodeURIComponent(encodeURIComponent(entityIri));
+  if (entityType === "classes" || entityType === "individuals") {
+    return `api/v2/ontologies/${ontologyId}/classes/${iri}/treeChildren`;
+  }
+  return `api/v2/ontologies/${ontologyId}/${entityType}/${iri}/children`;
+}
 export const setSpecificRootIri = createAction<string>("ontologies_set_specific_root_iri");
 
 export const getOntology = createAsyncThunk(
@@ -331,24 +545,26 @@ export const getOntologies = createAsyncThunk(
 );
 
 export const getAllOntologies = createAsyncThunk(
-    "ontologies_all",
-    async (_, { rejectWithValue }) => {
-        const path = `api/v2/ontologies?size=1`;
-        try {
-            const response = await get<any>(path);
-            const totalElements = response.totalElements;
-
-            const allOntologiesPath = `api/v2/ontologies?size=${totalElements}`;
-            const allOntologiesResponse = await get<any>(allOntologiesPath);
-            const data = allOntologiesResponse.elements.map((o: any) => new Ontology(o));
-
-            //const data = (await getPaginated<any>(path)).map((o) => new Ontology(o));
-
-            return data;
-        } catch (error: any) {
-            return rejectWithValue(`Error accessing: ${path}; ${error.message}`);
-        }
+  "ontologies_all",
+  async (_, { rejectWithValue }) => {
+    const path = "api/v2/ontologies";
+    const size = "50";
+    try {
+      const firstPage = await getPaginated<any>(path, { page: "0", size });
+      const elements = [...firstPage.elements];
+      for (let page = 1; page < firstPage.totalPages; page++) {
+        const nextPage = await getPaginated<any>(path, { page: String(page), size });
+        elements.push(...nextPage.elements);
+      }
+      return elements.map((element) => new Ontology(element));
+    } catch (error: any) {
+      return rejectWithValue(`Error accessing: ${path}; ${error.message}`);
     }
+  },
+  {
+    condition: (_, { getState }) =>
+      !(getState() as { ontologies: OntologiesState }).ontologies.loadingOntologies,
+  }
 );
 export const getEntities = createAsyncThunk(
   "ontologies_entities",
@@ -375,149 +591,154 @@ export const getAncestors = createAsyncThunk(
     ontologyId,
     entityType,
     entityIri,
+    selectedEntity,
     lang,
-    showObsoleteEnabled,
     apiUrl,
-  }: any) => {
+  }: any, { signal }) => {
     const doubleEncodedUri = encodeURIComponent(encodeURIComponent(entityIri));
-    var ancestorsPage: any;
-    if (entityType === "classes") {
-      ancestorsPage = await getPaginated<any>(
-        `api/v2/ontologies/${ontologyId}/classes/${doubleEncodedUri}/hierarchicalAncestors?${new URLSearchParams(
-          { size: "1000", lang, includeObsoleteEntities: showObsoleteEnabled }
-        )}`,
-        undefined,
-        apiUrl
-      );
-    } else if (entityType === "individuals") {
-      // An individual's tree path can climb through other individuals (e.g.
-      // sub-cohorts linked by a hierarchical property like COHO isSubCohortOf)
-      // before reaching its rdf:type classes, so fetch both closures.
-      const [classAncestors, hierarchicalAncestors] = await Promise.all([
-        getPaginated<any>(
-          `api/v2/ontologies/${ontologyId}/individuals/${doubleEncodedUri}/ancestors?${new URLSearchParams(
-            { size: "1000", lang, includeObsoleteEntities: showObsoleteEnabled }
-          )}`,
-          undefined,
-          apiUrl
-        ),
-        getPaginated<any>(
-          `api/v2/ontologies/${ontologyId}/individuals/${doubleEncodedUri}/hierarchicalAncestors?${new URLSearchParams(
-            { size: "1000", lang, includeObsoleteEntities: showObsoleteEnabled }
-          )}`,
-          undefined,
-          apiUrl
-        ),
-      ]);
-      const seenAncestorIris = new Set<string>();
-      ancestorsPage = {
-        elements: [
-          ...classAncestors.elements,
-          ...hierarchicalAncestors.elements,
-        ].filter((obj: any) => {
-          if (seenAncestorIris.has(obj.iri)) return false;
-          seenAncestorIris.add(obj.iri);
-          return true;
-        }),
-      };
-    } else {
-      ancestorsPage = await getPaginated<any>(
-        `api/v2/ontologies/${ontologyId}/${entityType}/${doubleEncodedUri}/ancestors?${new URLSearchParams(
-          { size: "1000", lang, includeObsoleteEntities: showObsoleteEnabled }
-        )}`,
-        undefined,
-        apiUrl
-      );
-    }
-    return ancestorsPage.elements.map((obj: any) =>
-      thingFromJsonProperties(obj)
-    );
-  }
+    const entity = selectedEntity || thingFromJsonProperties(await get<any>(
+      `api/v2/ontologies/${ontologyId}/entities/${doubleEncodedUri}`,
+      { lang }, apiUrl, { signal }
+    )) as Entity;
+    const mixed = entityType === "classes" || entityType === "individuals";
+    const route = mixed ? `entities/${doubleEncodedUri}/treeAncestors` : `${entityType}/${doubleEncodedUri}/ancestors`;
+    // The additive mixed ancestry route is unfiltered context by definition.
+    const loadPage = treePageLoader(`api/v2/ontologies/${ontologyId}/${route}`, {
+      size: String(TREE_PAGE_SIZE), lang, ...TREE_NODE_VIEW,
+      ...(mixed ? {} : { includeObsoleteEntities: "true", includeImportedEntities: "true" }),
+    }, apiUrl, signal);
+    const ancestors = await readTreePages(await loadPage(0), loadPage);
+    return [entity, ...ancestors.map((obj) => thingFromJsonProperties(obj) as Entity)];
+  },
+  treeThunkOptions
 );
 export const getRootEntities = createAsyncThunk(
-  "ontologies_roots",
+  ROOT_ENTITIES_REQUEST,
+  async (args: any, { dispatch, requestId, signal }) => {
+    const { ontologyId, entityType, preferredRoots, lang, showObsoleteEnabled,
+      showImportedEnabled, subsetTree, apiUrl, treeScopeKey, requestKey, ontology, specifiedRootIri } = args;
+    const rootLoader = (type: string, rootFilter: Record<string, string>) =>
+      treePageLoader(`api/v2/ontologies/${ontologyId}/${type}`, {
+        ...rootFilter,
+        size: String(TREE_PAGE_SIZE),
+        lang,
+        includeObsoleteEntities: String(showObsoleteEnabled),
+        ...treeContextParams(subsetTree),
+        ...TREE_NODE_VIEW,
+        ...(showImportedEnabled === false ? { isDefiningOntology: "true" } : {}),
+      }, apiUrl, signal);
+
+    const rootFilter: Record<string, string> = entityType === "classes" && preferredRoots
+      ? { isPreferredRoot: "true" }
+      : { hasDirectParents: "false" };
+    const individuals = entityType === "individuals";
+    const loaders = individuals
+      ? [rootLoader("classes", { hasIndividuals: "true" }), rootLoader("individuals", rootFilter)]
+      : [rootLoader(entityType, rootFilter)];
+    const firstPages = await Promise.all(loaders.map(load => load(0)));
+
+    const asRoots = (lists: any[][]): RootEntities => {
+      const [first, second] = lists.map(list => list.map(obj => thingFromJsonProperties(obj) as Entity));
+      return individuals
+        ? { entityType, rootTerms: null, classesWithIndividuals: first, orphanedIndividuals: second }
+        : { entityType, rootTerms: first, classesWithIndividuals: null, orphanedIndividuals: null };
+    };
+
+    // On capped servers, show the initial roots while the remaining pages arrive.
+    if (firstPages.some(page => page.totalPages > 1 && page.elements.length < TREE_PAGE_SIZE)) {
+      signal.throwIfAborted();
+      dispatch(receiveFirstTreeRoots({ roots: asRoots(firstPages.map(page => page.elements)), treeScopeKey,
+        requestKey, requestId, preferredRoots, ontology, specifiedRootIri }));
+    }
+    const pages = await Promise.all(firstPages.map((page, index) => readTreePages(page, loaders[index], TREE_PAGE_SIZE)));
+    return asRoots(pages);
+  },
+  treeThunkOptions
+);
+// The entity types a tree tab lists under a subset (the class tree shows instances
+// too), as a value of the entities endpoint's type filter
+function subsetMemberTypes(entityType: string): string {
+  if (entityType === "classes") return "class,individual";
+  if (entityType === "individuals") return "individual";
+  return "property";
+}
+
+// The subsets used by entities of the tree's type, with how many entities each has
+export const getSubsets = createAsyncThunk(
+  "ontologies_subsets",
   async ({
     ontologyId,
     entityType,
-    preferredRoots,
     lang,
     showObsoleteEnabled,
+    showImportedEnabled,
     apiUrl,
-  }: any) => {
-    if (entityType === "individuals") {
-      const [classesWithIndividuals, orphanedIndividuals] = await Promise.all([
-        getPaginated<any>(
-          `api/v2/ontologies/${ontologyId}/classes?${new URLSearchParams({
-            hasIndividuals: "true",
-            size: "1000",
-            lang,
-            includeObsoleteEntities: showObsoleteEnabled,
-          })}`,
-          undefined,
-          apiUrl
-        ),
-        getPaginated<any>(
-          `api/v2/ontologies/${ontologyId}/individuals?${new URLSearchParams({
-            hasDirectParents: "false",
-            size: "1000",
-            lang,
-            includeObsoleteEntities: showObsoleteEnabled,
-          })}`,
-          undefined,
-          apiUrl
-        ),
-      ]);
-      return {
-        entityType,
-        rootTerms: null,
-        classesWithIndividuals: classesWithIndividuals.elements.map((obj) =>
-          thingFromJsonProperties(obj)
-        ),
-        orphanedIndividuals: orphanedIndividuals.elements.map((obj) =>
-          thingFromJsonProperties(obj)
-        ),
-      };
-    } else if (entityType === "classes" && preferredRoots) {
-      const rootsPage = await getPaginated<any>(
-        `api/v2/ontologies/${ontologyId}/${entityType}?${new URLSearchParams({
-          isPreferredRoot: "true",
-          size: "1000",
+  }: any, { signal }): Promise<SubsetOption[]> => {
+    const encodedIri = encodeURIComponent(encodeURIComponent(SUBSET_PROPERTY_IRI));
+    const loadPage = treePageLoader(
+      `api/v2/ontologies/${ontologyId}/properties/${encodedIri}/children`,
+      { size: String(TREE_PAGE_SIZE), lang, ...TREE_NODE_VIEW }, apiUrl, signal
+    );
+    const first = await loadPage(0);
+    if (first.totalPages === 0 && first.elements.length === 0) return [];
+    // Definitions are stable identity, independent of eligible member counts.
+    const [definitions, facetResponse] = await Promise.all([
+      readTreePages(first, loadPage),
+      get<Record<string, Record<string, number>>>(
+        `api/v2/ontologies/${ontologyId}/entityFacets`, {
+          type: subsetMemberTypes(entityType),
           lang,
-          includeObsoleteEntities: showObsoleteEnabled,
-        })}`,
-        undefined,
-        apiUrl
-      );
-      return {
-        entityType,
-        rootTerms: rootsPage.elements.map((obj) =>
-          thingFromJsonProperties(obj)
-        ),
-        classesWithIndividuals: null,
-        orphanedIndividuals: null,
-      };
-    } else {
-      const rootsPage = await getPaginated<any>(
-        `api/v2/ontologies/${ontologyId}/${entityType}?${new URLSearchParams({
-          hasDirectParents: "false",
-          size: "1000",
-          lang,
-          includeObsoleteEntities: showObsoleteEnabled,
-        })}`,
-        undefined,
-        apiUrl
-      );
-      return {
-        entityType,
-        rootTerms: rootsPage.elements.map((obj) =>
-          thingFromJsonProperties(obj)
-        ),
-        classesWithIndividuals: null,
-        orphanedIndividuals: null,
-      };
-    }
-  }
+          includeObsoleteEntities: String(showObsoleteEnabled),
+          ...(showImportedEnabled === false ? { isDefiningOntology: "true" } : {}),
+          facetFields: "subset",
+        },
+        apiUrl,
+        { signal }
+      ),
+    ]);
+    const numMembers = facetResponse.subset || {};
+    return definitions
+      .map((obj: any) => thingFromJsonProperties(obj) as Entity)
+      .map((subset: Entity) => ({
+        iri: subset.getIri(),
+        label: subset.getName(),
+        numMembers: numMembers[subset.getIri()] || 0,
+      }))
+      .sort((a: SubsetOption, b: SubsetOption) => a.label.localeCompare(b.label));
+  },
+  treeThunkOptions
 );
+
+// Distinct filtered members below each entity through all supported tree paths.
+export const getTreeMemberCounts = createAsyncThunk(
+  "ontologies_tree_member_counts",
+  async ({
+    ontologyId,
+    entityType,
+    selectedSubsets = [],
+    lang,
+    showObsoleteEnabled,
+    showImportedEnabled,
+    apiUrl,
+  }: any, { signal }): Promise<{ [iri: string]: number }> => {
+    const res = await get<Record<string, Record<string, number>>>(
+      `api/v2/ontologies/${ontologyId}/entityFacets?${new URLSearchParams({
+        type: subsetMemberTypes(entityType),
+        ...(selectedSubsets.length ? { subset: selectedSubsets.join(",") } : {}),
+        ...(showImportedEnabled === false ? { isDefiningOntology: "true" } : {}),
+        lang,
+        includeObsoleteEntities: showObsoleteEnabled,
+        facetFields: "treeAncestor",
+      })}`,
+      undefined,
+      apiUrl,
+      { signal }
+    );
+    return res.treeAncestor || {};
+  },
+  treeThunkOptions
+);
+
 export const getDirectChildrenEntities = createAsyncThunk(
   "ontologies_direct_children_entities",
   async ({
@@ -526,108 +747,50 @@ export const getDirectChildrenEntities = createAsyncThunk(
     entityType,
     lang,
     showObsoleteEnabled,
+    showImportedEnabled,
     apiUrl,
     page,
     size,
     search,
-  }: any) => {
-    console.log('getDirectChildrenEntities called with:', {
-      ontologyId,
-      entityIri: entityIri?.substring(0, 50) + '...',
-      entityType,
-      page,
-      size,
-      search
-    });
-    
-    const doubleEncodedUri = encodeURIComponent(encodeURIComponent(entityIri));
-    let response: any;
-    
-    const searchParams = new URLSearchParams({
-      page: page.toString(),
-      size: size.toString(),
+    subsetTree,
+  }: any, { signal }) => {
+    const path = treeChildrenRoute(ontologyId, entityType, entityIri);
+    const loadPage = (apiPage: number) => getPaginated<any>(path, {
+      page: String(apiPage),
+      size: String(size),
       lang: lang || "en",
-      includeObsoleteEntities: showObsoleteEnabled?.toString() || "false",
-    });
-    
-    if (search) {
-      searchParams.set("searchQuery", `${search}`);
-    }
-    
-    if (entityType === "classes") {
-      response = await getPaginated<any>(
-        `api/v2/ontologies/${ontologyId}/classes/${doubleEncodedUri}/children?${searchParams}`,
-        undefined,
-        apiUrl
-      );
-    } else if (entityType === "individuals") {
-      response = await getPaginated<any>(
-        `api/v2/ontologies/${ontologyId}/classes/${doubleEncodedUri}/individuals?${searchParams}`,
-        undefined,
-        apiUrl
-      );
-    } else {
-      response = await getPaginated<any>(
-        `api/v2/ontologies/${ontologyId}/${entityType}/${doubleEncodedUri}/children?${searchParams}`,
-        undefined,
-        apiUrl
-      );
-    }
-    
-    return response.map((obj: any) => thingFromJsonProperties(obj));
-  }
-);
+      includeObsoleteEntities: String(showObsoleteEnabled ?? false),
+      includeImportedEntities: String(showImportedEnabled ?? true),
+      ...treeContextParams(subsetTree),
+      ...(entityType === "individuals" ? { memberType: "individual" } : {}),
+      ...(search ? { searchQuery: search } : {}),
+    }, apiUrl, { signal });
+    const requested = await loadPage(page);
+    const expectedPages = Math.ceil(requested.totalElements / size);
+    const expectedRows = Math.max(0, Math.min(size, requested.totalElements - page * size));
+    const appearsCapped = requested.totalPages > expectedPages ||
+      (requested.numElements > 0 && requested.numElements !== expectedRows);
+    const toEntity = (obj: any) => thingFromJsonProperties(obj) as Entity;
+    if (!appearsCapped) return requested.map(toEntity);
 
-export const getDirectChildrenCount = createAsyncThunk(
-  "ontologies_direct_children_count",
-  async ({
-    ontologyId,
-    entityIri,
-    entityType,
-    lang,
-    showObsoleteEnabled,
-    apiUrl,
-  }: any) => {
-    const doubleEncodedUri = encodeURIComponent(encodeURIComponent(entityIri));
-    let response: any;
-    
-    if (entityType === "classes") {
-      response = await get<any>(
-        `api/v2/ontologies/${ontologyId}/classes/${doubleEncodedUri}/children?${new URLSearchParams({
-          size: "1",
-          lang,
-          includeObsoleteEntities: showObsoleteEnabled,
-        })}`,
-        undefined,
-        apiUrl
-      );
-    } else if (entityType === "individuals") {
-      response = await get<any>(
-        `api/v2/ontologies/${ontologyId}/classes/${doubleEncodedUri}/individuals?${new URLSearchParams({
-          size: "1",
-          lang,
-          includeObsoleteEntities: showObsoleteEnabled,
-        })}`,
-        undefined,
-        apiUrl
-      );
-    } else {
-      response = await get<any>(
-        `api/v2/ontologies/${ontologyId}/${entityType}/${doubleEncodedUri}/children?${new URLSearchParams({
-          size: "1",
-          lang,
-          includeObsoleteEntities: showObsoleteEnabled,
-        })}`,
-        undefined,
-        apiUrl
-      );
+    // A table page can span API pages when the server caps the requested size.
+    // The first API page reveals the effective size even when the last page is short.
+    const first = page === 0 ? requested : await loadPage(0);
+    const apiSize = first.elements.length;
+    const start = page * size;
+    const end = Math.min(start + size, first.totalElements);
+    const elements: any[] = [];
+    if (apiSize > 0 && start < end) {
+      for (let apiPage = Math.floor(start / apiSize); apiPage * apiSize < end; apiPage++) {
+        const response = apiPage === 0 ? first : apiPage === page ? requested : await loadPage(apiPage);
+        const offset = apiPage * apiSize;
+        elements.push(...response.elements.slice(Math.max(0, start - offset), end - offset));
+      }
     }
-    
-    return {
-      entityIri,
-      totalElements: response.totalElements || 0,
-    };
-  }
+    return new Page(page, elements.length, Math.ceil(first.totalElements / size), first.totalElements,
+      elements.map(toEntity), first.facetFieldsToCounts);
+  },
+  treeThunkOptions
 );
 
 export const getNodeChildren = createAsyncThunk(
@@ -640,117 +803,31 @@ export const getNodeChildren = createAsyncThunk(
     lang,
     apiUrl,
     includeObsoleteEntities: showObsoleteEnabled,
-  }: any) => {
-    const doubleEncodedUri = encodeURIComponent(encodeURIComponent(entityIri));
-    var childrenPage: any;
-    if (entityTypePlural === "classes") {
-        const hierarchicalChildrenPromise = getPaginated<any>(
-            `api/v2/ontologies/${ontologyId}/classes/${doubleEncodedUri}/hierarchicalChildren?${new URLSearchParams({
-                size: "1000",
-                lang,
-                includeObsoleteEntities: showObsoleteEnabled,
-            })}`,
-            undefined,
-            apiUrl
-        );
-        const directChildrenPromise = getPaginated<any>(
-            `api/v2/ontologies/${ontologyId}/classes/${doubleEncodedUri}/children?${new URLSearchParams({
-                size: "1000",
-                lang,
-                includeObsoleteEntities: showObsoleteEnabled,
-            })}`,
-            undefined,
-            apiUrl
-        );
-        const individualsPromise = getPaginated<any>(
-            `api/v2/ontologies/${ontologyId}/classes/${doubleEncodedUri}/individuals?${new URLSearchParams({
-                size: "1000",
-                lang,
-                includeObsoleteEntities: showObsoleteEnabled,
-            })}`,
-            undefined,
-            apiUrl
-        );
-        // Individuals can have hierarchical children of their own (e.g. sub-cohorts
-        // linked by a configured hierarchical property such as COHO isSubCohortOf).
-        // For class nodes this request comes back empty.
-        const individualHierarchicalChildrenPromise = getPaginated<any>(
-            `api/v2/ontologies/${ontologyId}/individuals/${doubleEncodedUri}/hierarchicalChildren?${new URLSearchParams({
-                size: "1000",
-                lang,
-                includeObsoleteEntities: showObsoleteEnabled,
-            })}`,
-            undefined,
-            apiUrl
-        );
-
-        const [hierarchicalChildren, directChildren, individuals, individualHierarchicalChildren] =
-          await Promise.all([
-            hierarchicalChildrenPromise,
-            directChildrenPromise,
-            individualsPromise,
-            individualHierarchicalChildrenPromise,
-          ]);
-
-        // A class tree displays both subclass relationships and rdf:type instances,
-        // while the V2 class hierarchy endpoints remain class-only.
-        childrenPage = {
-            elements: [
-                ...hierarchicalChildren.elements,
-                ...directChildren.elements,
-                ...individuals.elements,
-                ...individualHierarchicalChildren.elements,
-            ],
-        };
-    } else if (entityTypePlural === "individuals") {
-      const [classIndividuals, individualHierarchicalChildren] = await Promise.all([
-        getPaginated<any>(
-          `api/v2/ontologies/${ontologyId}/classes/${doubleEncodedUri}/individuals?${new URLSearchParams(
-            {
-              size: "1000",
-              lang,
-              includeObsoleteEntities: showObsoleteEnabled,
-            }
-          )}`,
-          undefined,
-          apiUrl
-        ),
-        getPaginated<any>(
-          `api/v2/ontologies/${ontologyId}/individuals/${doubleEncodedUri}/hierarchicalChildren?${new URLSearchParams(
-            {
-              size: "1000",
-              lang,
-              includeObsoleteEntities: showObsoleteEnabled,
-            }
-          )}`,
-          undefined,
-          apiUrl
-        ),
-      ]);
-      childrenPage = {
-        elements: [
-          ...classIndividuals.elements,
-          ...individualHierarchicalChildren.elements,
-        ],
-      };
-    } else {
-      childrenPage = await getPaginated<any>(
-        `api/v2/ontologies/${ontologyId}/${entityTypePlural}/${doubleEncodedUri}/children?${new URLSearchParams(
-          {
-            size: "1000",
-            lang,
-            includeObsoleteEntities: showObsoleteEnabled,
-          }
-        )}`,
-        undefined,
-        apiUrl
-      );
-    }
+    includeImportedEntities: showImportedEnabled,
+    subsetTree,
+  }: any, { signal }) => {
+    const path = treeChildrenRoute(ontologyId, entityTypePlural, entityIri);
+    const loadPage = treePageLoader(path, {
+      size: String(TREE_PAGE_SIZE),
+      lang,
+      includeObsoleteEntities: String(showObsoleteEnabled),
+      includeImportedEntities: String(showImportedEnabled),
+      ...treeContextParams(subsetTree),
+      ...TREE_NODE_VIEW,
+      maxInlineChildren: String(TREE_PAGE_SIZE),
+      ...(entityTypePlural === "individuals" ? { memberType: "individual" } : {}),
+    }, apiUrl, signal);
+    const first = await loadPage(0);
+    // Older servers can still send the first page of a wide branch. That
+    // branch uses its searchable table and never needs inline child rows.
+    const elements = first.totalElements > TREE_PAGE_SIZE ? [] : await readTreePages(first, loadPage);
     const seenChildIris = new Set<string>();
     return {
       absoluteIdentity,
-      children: childrenPage.elements
-        .map((obj: any) => thingFromJsonProperties(obj))
+      entityIri,
+      totalElements: first.totalElements,
+      children: elements
+        .map((obj: any) => thingFromJsonProperties(obj) as Entity)
         .filter((term: Entity) => {
           if (seenChildIris.has(term.getIri())) return false;
           seenChildIris.add(term.getIri());
@@ -763,7 +840,7 @@ export const getNodeChildren = createAsyncThunk(
           return {
             iri: term.getIri(),
             absoluteIdentity: absoluteIdentity + ";" + term.getIri(),
-            title: term.getName(),
+            title: String(term.getName() ?? term.getIri()),
             expandable: term.isExpandableInTree(),
             entity: term,
             numDescendants: term.getNumDescendants(),
@@ -778,7 +855,8 @@ export const getNodeChildren = createAsyncThunk(
           };
         }),
     };
-  }
+  },
+  treeThunkOptions
 );
 
 const ontologiesSlice = createSlice({
@@ -786,6 +864,33 @@ const ontologiesSlice = createSlice({
   initialState,
   reducers: {},
   extraReducers: (builder) => {
+    builder.addCase(setTreeScope, (state, action) => {
+      // Remounts retain settings; entity-type changes still invalidate all data.
+      if (state.treeScopeKey === action.payload.scopeKey) return;
+      clearTreeContent(state);
+      state.treeScopeKey = action.payload.scopeKey;
+      state.treeRequestKey = null;
+      state.selectedSubsets = [];
+      state.subsets = [];
+      state.subsetsResultKey = null;
+      state.specificRootIri = "";
+      if (state.treePreferencesScopeKey === action.payload.preferencesScopeKey) return;
+      state.treePreferencesScopeKey = action.payload.preferencesScopeKey;
+      state.preferredRoots = action.payload.preferredRoots;
+      state.displayObsolete = initialState.displayObsolete;
+      state.displayImported = initialState.displayImported;
+      state.displaySiblings = initialState.displaySiblings;
+      state.displayCounts = initialState.displayCounts;
+    });
+    builder.addCase(setTreeRequestContext, (state, action) => {
+      if (state.treeScopeKey !== action.payload.scopeKey) return;
+      // A remounted tree owns fresh branch requests. Counts can be reused within
+      // the same data scope because they depend on filters, not the selected path.
+      const keepMemberCounts = state.filteredMemberCountsStatus === "succeeded" &&
+        state.memberCountsResultKey === action.payload.memberCountsResultKey;
+      clearTreeContent(state, keepMemberCounts);
+      state.treeRequestKey = action.payload.requestKey;
+    });
     builder.addCase(
       getOntology.fulfilled,
       (state: OntologiesState, action: PayloadAction<Ontology>) => {
@@ -881,126 +986,151 @@ const ontologiesSlice = createSlice({
         state.errorMessage = error.payload;
       }
     );
-    builder.addCase(
-      getDirectChildrenCount.fulfilled,
-      (state: OntologiesState, action: PayloadAction<{ entityIri: string; totalElements: number }>) => {
-        state.directChildrenCounts = {
-          ...state.directChildrenCounts,
-          [action.payload.entityIri]: action.payload.totalElements,
-        };
-      }
-    );
-    builder.addCase(
-      getDirectChildrenCount.rejected,
-      (state: OntologiesState, error: any) => {
-        console.warn('Failed to fetch direct children count:', error.payload);
-      }
-    );
+    builder.addCase(getSubsets.pending, (state, action) => {
+      startTreeRequest(state, action);
+    });
+    builder.addCase(getSubsets.rejected, (state, action) => {
+      finishTreeRequest(state, action);
+    });
+    builder.addCase(getTreeMemberCounts.rejected, (state, action) => {
+      if (!finishTreeRequest(state, action)) return;
+      state.filteredMemberCountsStatus = action.meta.aborted ? "idle" : "failed";
+    });
     builder.addCase(
       getDirectChildrenEntities.fulfilled,
-      (state: OntologiesState, action: PayloadAction<Page<Entity>>) => {
+      (state, action) => {
+        if (!finishTreeRequest(state, action)) return;
+        state.directChildrenTables[directChildrenTableKey(action.meta.arg)] = {
+          elements: action.payload.elements, totalElements: action.payload.totalElements, loading: false,
+        };
+        // Retained for existing store consumers; embedded tables read their own keyed entry.
         state.directChildrenEntities = action.payload.elements;
         state.totalDirectChildrenEntities = action.payload.totalElements;
         state.loadingDirectChildrenEntities = false;
       }
     );
-    builder.addCase(getDirectChildrenEntities.pending, (state: OntologiesState) => {
+    builder.addCase(getDirectChildrenEntities.pending, (state, action) => {
+      if (!startTreeRequest(state, action)) return;
+      state.directChildrenTables[directChildrenTableKey(action.meta.arg)] = {
+        elements: [], totalElements: 0, loading: true,
+      };
       state.loadingDirectChildrenEntities = true;
       state.errorMessage = initialState.errorMessage;
     });
     builder.addCase(
       getDirectChildrenEntities.rejected,
-      (state: OntologiesState, error: any) => {
+      (state, error) => {
+        if (!finishTreeRequest(state, error)) return;
+        const table = state.directChildrenTables[directChildrenTableKey(error.meta.arg)];
+        if (table) table.loading = false;
         state.loadingDirectChildrenEntities = false;
-        state.errorMessage = error.payload;
+        state.errorMessage = typeof error.payload === "string" ? error.payload : "";
       }
     );
-    builder.addCase(getAncestors.pending, (state: OntologiesState) => {
-      ++state.numPendingTreeRequests;
+    builder.addCase(getAncestors.pending, (state, action) => {
+      if (!startTreeRequest(state, action, true)) return;
+      state.rootStatus = "loading";
     });
     builder.addCase(
       getAncestors.fulfilled,
-      (state: OntologiesState, action: PayloadAction<Entity[]>) => {
+      (state, action) => {
+        if (!finishTreeRequest(state, action)) return;
+        state.rootStatus = "succeeded";
         let { rootNodes, nodeChildren, automaticallyExpandedNodes } =
           createTreeFromEntities(
-            [state.entity!, ...action.payload],
-            state.preferredRoots,
-            state.ontology!,
-            state.specificRootIri
+            action.payload,
+            action.meta.arg.preferredRoots,
+            action.meta.arg.ontology,
+            action.meta.arg.specifiedRootIri,
+            true
           );
         state.rootNodes = rootNodes;
         state.nodeChildren = nodeChildren;
+        state.requiredPathChildren = nodeChildren;
         state.automaticallyExpandedNodes = Array.from(
           new Set([
             ...state.automaticallyExpandedNodes,
             ...Array.from(automaticallyExpandedNodes),
           ])
         );
-        --state.numPendingTreeRequests;
       }
     );
-    builder.addCase(getAncestors.rejected, (state: OntologiesState) => {
-      --state.numPendingTreeRequests;
+    builder.addCase(getAncestors.rejected, (state, action) => {
+      if (!finishTreeRequest(state, action)) return;
+      state.rootStatus = action.meta.aborted ? "idle" : "failed";
     });
-    builder.addCase(getNodeChildren.pending, (state: OntologiesState) => {
-      ++state.numPendingTreeRequests;
+    builder.addCase(getNodeChildren.pending, (state, action) => {
+      startTreeRequest(state, action, true);
     });
     builder.addCase(
       getNodeChildren.fulfilled,
-      (
-        state: OntologiesState,
-        action: PayloadAction<{
-          absoluteIdentity: string;
-          children: TreeNode[];
-        }>
-      ) => {
+      (state, action) => {
+        if (!finishTreeRequest(state, action)) return;
+        state.directChildrenCounts[action.payload.entityIri] = action.payload.totalElements;
         state.nodeChildren = {
           ...state.nodeChildren,
-          [action.payload.absoluteIdentity]: action.payload.children,
+          // Filtered children/siblings may omit an imported connector. Retain
+          // the actual ancestry edges (and their relationship metadata).
+          [action.payload.absoluteIdentity]: Array.from(new Map([
+            ...action.payload.children,
+            ...(state.requiredPathChildren[action.payload.absoluteIdentity] || []),
+          ].map(node => [node.absoluteIdentity, node])).values()),
         };
         state.nodesWithChildrenLoaded.push(action.payload.absoluteIdentity);
-        --state.numPendingTreeRequests;
       }
     );
-    builder.addCase(getNodeChildren.rejected, (state: OntologiesState) => {
-      --state.numPendingTreeRequests;
+    builder.addCase(getNodeChildren.rejected, (state, action) => {
+      finishTreeRequest(state, action);
     });
-    builder.addCase(getRootEntities.pending, (state: OntologiesState) => {
-      ++state.numPendingTreeRequests;
+    builder.addCase(getRootEntities.pending, (state, action) => {
+      if (!startTreeRequest(state, action, true)) return;
+      state.rootStatus = "loading";
+    });
+    builder.addCase(receiveFirstTreeRoots, (state, action) => {
+      const { roots, requestId } = action.payload;
+      if (!ownsTreeRequest(state, action.payload) || state.treeRequests[ROOT_ENTITIES_REQUEST]?.requestId !== requestId) return;
+      setLoadedRoots(state, roots, action.payload);
     });
     builder.addCase(
       getRootEntities.fulfilled,
-      (state: OntologiesState, action: PayloadAction<any>) => {
-        let { rootTerms, classesWithIndividuals, orphanedIndividuals } =
-          action.payload;
-        // console.log("rootTerms");
-        // console.dir(rootTerms);
-        let { rootNodes, nodeChildren, automaticallyExpandedNodes } =
-          createTreeFromEntities(
-            [
-              ...(rootTerms || []),
-              ...(classesWithIndividuals || []),
-              ...(orphanedIndividuals || []),
-            ],
-            state.preferredRoots,
-            state.ontology!,
-            state.specificRootIri
-          );
-
-        state.rootNodes = rootNodes;
-        state.nodeChildren = nodeChildren;
-        state.automaticallyExpandedNodes = Array.from(
-          new Set([
-            ...state.automaticallyExpandedNodes,
-            ...Array.from(automaticallyExpandedNodes),
-          ])
-        );
-        --state.numPendingTreeRequests;
+      (state, action) => {
+        if (!finishTreeRequest(state, action)) return;
+        state.rootStatus = "succeeded";
+        setLoadedRoots(state, action.payload, action.meta.arg);
       }
     );
-    builder.addCase(getRootEntities.rejected, (state: OntologiesState) => {
-      --state.numPendingTreeRequests;
+    builder.addCase(getRootEntities.rejected, (state, action) => {
+      if (!finishTreeRequest(state, action)) return;
+      state.rootStatus = action.meta.aborted ? "idle" : "failed";
     });
+    builder.addCase(
+      getSubsets.fulfilled,
+      (state, action) => {
+        if (!finishTreeRequest(state, action)) return;
+        state.subsets = action.payload;
+        state.subsetsResultKey = action.meta.arg.resultKey ?? null;
+        // drop selections the ontology or tree type no longer offers
+        const available = new Set(action.payload.map((subset) => subset.iri));
+        const stillSelected = state.selectedSubsets.filter((iri) => available.has(iri));
+        if (stillSelected.length !== state.selectedSubsets.length) {
+          state.selectedSubsets = stillSelected;
+        }
+      }
+    );
+    builder.addCase(getTreeMemberCounts.pending, (state, action) => {
+      if (!startTreeRequest(state, action)) return;
+      state.filteredMemberCounts = {};
+      state.filteredMemberCountsStatus = "loading";
+    });
+    builder.addCase(
+      getTreeMemberCounts.fulfilled,
+      (state, action) => {
+        if (!finishTreeRequest(state, action)) return;
+        state.filteredMemberCounts = action.payload;
+        state.memberCountsResultKey = action.meta.arg.resultKey ?? null;
+        state.filteredMemberCountsStatus = "succeeded";
+      }
+    );
     builder.addCase(
       getOntologies.fulfilled,
       (state: OntologiesState, action: PayloadAction<Page<Ontology>>) => {
@@ -1060,47 +1190,10 @@ const ontologiesSlice = createSlice({
         state.errorMessage = error.payload;
       }
     );
-    builder.addCase(resetTreeContent, (state: OntologiesState) => {
-      state.nodesWithChildrenLoaded = [];
-      state.nodeChildren = {};
-      state.rootNodes = [];
-      state.automaticallyExpandedNodes = [];
-      state.directChildrenCounts = {};
-      state.directChildrenEntities = [];
-      state.totalDirectChildrenEntities = 0;
+    builder.addCase(resetTreeContent, (state) => {
+      clearTreeContent(state);
+      state.treeRequestKey = null;
     });
-    builder.addCase(
-      resetTreeSettings,
-      (
-        state: OntologiesState,
-        action: PayloadAction<{ entityType: string; selectedEntity?: Entity }>
-      ) => {
-        state.preferredRoots =
-          action.payload.entityType === "classes" &&
-          state.ontology!.getPreferredRoots().length > 0;
-
-        if (action.payload.selectedEntity) {
-          let selectedIsDescendantOfPreferredRoots = false;
-          for (let root of state.ontology!.getPreferredRoots()) {
-            if (
-              action.payload.selectedEntity
-                .getHierarchicalAncestorIris()
-                .indexOf(root) !== -1
-            ) {
-              selectedIsDescendantOfPreferredRoots = true;
-              break;
-            }
-          }
-          if (!selectedIsDescendantOfPreferredRoots) {
-            state.preferredRoots = false;
-          }
-        }
-        state.displayObsolete = false;
-        state.displaySiblings = false;
-        state.displayCounts = true;
-        state.manuallyExpandedNodes = [];
-      }
-    );
     builder.addCase(enablePreferredRoots, (state: OntologiesState) => {
       state.preferredRoots = true;
     });
@@ -1112,6 +1205,12 @@ const ontologiesSlice = createSlice({
     });
     builder.addCase(hideObsolete, (state: OntologiesState) => {
       state.displayObsolete = false;
+    });
+    builder.addCase(showImported, (state: OntologiesState) => {
+      state.displayImported = true;
+    });
+    builder.addCase(hideImported, (state: OntologiesState) => {
+      state.displayImported = false;
     });
     builder.addCase(showSiblings, (state: OntologiesState) => {
       state.displaySiblings = true;
@@ -1125,6 +1224,12 @@ const ontologiesSlice = createSlice({
     builder.addCase(hideCounts, (state: OntologiesState) => {
       state.displayCounts = false;
     });
+    builder.addCase(
+      setSelectedSubsets,
+      (state: OntologiesState, action: PayloadAction<string[]>) => {
+        state.selectedSubsets = action.payload;
+      }
+    );
     builder.addCase(setSpecificRootIri, (state: OntologiesState, action: PayloadAction<string>) => {
       state.specificRootIri = action.payload;
     });
@@ -1149,10 +1254,7 @@ const ontologiesSlice = createSlice({
           state.automaticallyExpandedNodes.filter(
             (node) => node !== action.payload.absoluteIdentity
           );
-        delete state.nodeChildren[action.payload.absoluteIdentity];
-        state.nodesWithChildrenLoaded = state.nodesWithChildrenLoaded.filter(
-          (absId) => absId !== action.payload.absoluteIdentity
-        );
+
       }
     );
   },

@@ -93,6 +93,23 @@ class V1SelectControllerWIT {
     }
 
     @Test
+    void ignoresEmptyFilters() throws Exception {
+        mockMvc.perform(get("/api/select")
+                        .param("q", "liver")
+                        .param("type", "")
+                        .param("slim", "")
+                        .param("childrenOf", "")
+                        .param("allChildrenOf", ""))
+                .andExpect(status().isOk());
+
+        OlsSearchQuery query = capturedQuery();
+        assertThat(filterValuesList(query, "type")).isEmpty();
+        assertThat(filterValuesList(query, "subset")).isEmpty();
+        assertThat(filterValuesList(query, "directAncestor")).isEmpty();
+        assertThat(filterValuesList(query, "hierarchicalAncestor")).isEmpty();
+    }
+
+    @Test
     void bindsRepeatedOntologyTypeAndSlimValues() throws Exception {
         mockMvc.perform(get("/api/select")
                         .param("q", "liver")

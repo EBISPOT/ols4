@@ -27,11 +27,10 @@ jobs:
     strategy:
       max-parallel: 1  # Run scans sequentially to prevent disk space issues
       matrix:
-        image:
-          - ols4-dataload
-          - ols4-embed
-          - ols4-backend
-          - ols4-frontend
+        # Match docker-publish.yml for post-build runs. Embedding images are
+        # published and scanned separately in docker-publish-embed.yml; retain
+        # their dev-tag scans for scheduled and manual runs here as well.
+        image: ${{ fromJSON(github.event_name == 'workflow_run' && '["ols4-dataload","ols4-backend","ols4-frontend","ols4-apitester4"]' || '["ols4-dataload","ols4-backend","ols4-frontend","ols4-apitester4","ols4-embed"]') }}
 
     steps:
       - name: Checkout repository

@@ -7,7 +7,7 @@ public class Validation {
     public static void validateLang(String lang) {
 
         if (!lang.matches("^[-A-Za-z]+$"))
-            throw new IllegalArgumentException();
+            throw new IllegalArgumentException("Invalid language: " + lang);
 
     }
 

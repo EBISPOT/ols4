@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
-# Stop PostgreSQL if running and remove data
-pg_ctl -D "$PGDATA" stop 2>/dev/null || true
-if [ -n "$PGDATA" ]; then
-    find "$PGDATA" -mindepth 1 -delete 2>/dev/null || true
+set -euo pipefail
+source "$(dirname -- "${BASH_SOURCE[0]}")/postgres-env.sh"
+# Never remove a cluster unless its running server has stopped successfully.
+if [[ -f "$PGDATA/postmaster.pid" ]]; then
+    pg_ctl -D "$PGDATA" -w stop
+fi
+if [[ -d "$PGDATA" ]]; then
+    find "$PGDATA" -mindepth 1 -delete
 fi

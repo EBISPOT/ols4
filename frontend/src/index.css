@@ -1,3 +1,5 @@
+@import "./widgets/styles/entity-tree.css";
+
 /*
  * TAILWIND REUSABLE STYLES 
  */
@@ -1309,6 +1311,10 @@ filter: gray;
 .jstree a {
   text-decoration: none !important;
   color: black !important;
+}
+
+.jstree a.imported-tree-link {
+  @apply text-gray-600 !important;
 }
 
 .jstree a:hover {

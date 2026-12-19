@@ -146,7 +146,7 @@ public class V1SearchController {
             searchQuery.addFilter("ontologyId", ontologies, SearchType.WHOLE_FIELD);
         }
 
-        if (slims != null) {
+        if (slims != null && !slims.isEmpty()) {
             searchQuery.addFilter("subset", slims, SearchType.WHOLE_FIELD);
         }
 
@@ -158,11 +158,11 @@ public class V1SearchController {
             searchQuery.addFilter("hasChildren", List.of("false"), SearchType.WHOLE_FIELD);
         }
 
-        if (types != null) {
+        if (types != null && !types.isEmpty()) {
             searchQuery.addFilter("type", types, SearchType.WHOLE_FIELD);
         }
 
-        if (childrenOf != null) {
+        if (childrenOf != null && !childrenOf.isEmpty()) {
             if (inclusive) {
                 searchQuery.addAnyFilter(Map.of(
                         "iri", childrenOf,
@@ -172,7 +172,7 @@ public class V1SearchController {
             }
         }
 
-        if (allChildrenOf != null) {
+        if (allChildrenOf != null && !allChildrenOf.isEmpty()) {
             if (inclusive) {
                 searchQuery.addAnyFilter(Map.of(
                         "iri", allChildrenOf,

@@ -327,6 +327,22 @@ class V2LLMControllerIT {
                 .andExpect(jsonPath("$.elements[1].iri").value(EFO_0002));
     }
 
+    @Test
+    void searchClassesByTextTreatsAnEmptyOntologyIdAsOmitted() throws Exception {
+        String globalResponse = mockMvc.perform(get("/api/v2/classes/llm_search")
+                        .param("q", "liver disease")
+                        .param("model", MODEL))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        mockMvc.perform(get("/api/v2/classes/llm_search")
+                        .param("q", "liver disease")
+                        .param("model", MODEL)
+                        .param("ontologyId", ""))
+                .andExpect(status().isOk())
+                .andExpect(content().json(globalResponse, true));
+    }
+
     // ------------------------------------------------------------------
     // GET /ontologies/{onto}/classes/llm_search -- fake EmbeddingServiceClient + real Postgres
     // ------------------------------------------------------------------

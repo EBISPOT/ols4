@@ -1,2 +1,4 @@
 #!/usr/bin/env bash
-pg_ctl -D "$PGDATA" -l "$PGDATA/postgres.log" start
+set -euo pipefail
+source "$(dirname -- "${BASH_SOURCE[0]}")/postgres-env.sh"
+pg_ctl -D "$PGDATA" -l "$PGDATA/postgres.log" -o "-p $PGPORT" -w start
